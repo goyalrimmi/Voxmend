@@ -31,6 +31,26 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     });
 }
 
+/**
+ * A readable reason for a failed check. Connection failures are often an
+ * AggregateError (one error per IPv4/IPv6 address tried) with an empty
+ * message, so fall back to the nested errors, then the error code.
+ */
+function describeError(error: unknown): string {
+    if (!(error instanceof Error)) return String(error);
+    if (error.message) return error.message;
+
+    if (error instanceof AggregateError && error.errors.length > 0) {
+        const nested = error.errors
+            .map((item: unknown) => (item instanceof Error ? item.message : String(item)))
+            .filter(Boolean);
+        if (nested.length > 0) return nested.join("; ");
+    }
+
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" && code ? code : error.name;
+}
+
 async function check(run: () => Promise<unknown>): Promise<CheckResult> {
     const started = Date.now();
 
@@ -41,7 +61,7 @@ async function check(run: () => Promise<unknown>): Promise<CheckResult> {
         return {
             status: "down",
             latencyMs: Date.now() - started,
-            error: error instanceof Error ? error.message : String(error),
+            error: describeError(error),
         };
     }
 }
@@ -95,7 +115,7 @@ export async function getHealth(_req: Request, res: Response) {
     } catch (error) {
         queue = {
             status: "down",
-            error: error instanceof Error ? error.message : String(error),
+            error: describeError(error),
         };
     }
 
