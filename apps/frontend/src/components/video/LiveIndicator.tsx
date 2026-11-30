@@ -7,15 +7,15 @@ export function LiveIndicator({ state }: { state: ConnectionState }) {
     return (
         <span
             className={cn(
-                "inline-flex items-center gap-1.5 text-xs font-medium",
-                connected ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                "tc inline-flex items-center gap-1.5 text-[11px] font-medium tracking-wide uppercase",
+                connected ? "text-success" : "text-warning"
             )}
         >
-            <span className="relative flex size-2">
+            <span className="relative flex size-1.5">
                 {connected && (
                     <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-50" />
                 )}
-                <span className="relative inline-flex size-2 rounded-full bg-current" />
+                <span className="relative inline-flex size-1.5 rounded-full bg-current" />
             </span>
             {connected ? "Live" : state === "connecting" ? "Connecting" : "Reconnecting"}
         </span>

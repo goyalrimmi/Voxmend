@@ -62,12 +62,12 @@ export default function RegisterPage() {
 
     return (
         <AuthLayout
-            title="Create your account"
-            description="Start removing stutters from your videos in minutes."
+            title="New account"
+            description="You'll need a name, an email and a password. That's it."
             footer={
                 <>
                     Already have an account?{" "}
-                    <Link to="/login" className="font-medium text-primary hover:underline">
+                    <Link to="/login" className="font-medium text-foreground underline decoration-accent decoration-2 underline-offset-4 hover:decoration-foreground">
                         Sign in
                     </Link>
                 </>

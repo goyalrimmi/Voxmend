@@ -7,7 +7,7 @@ type AlertVariant = "error" | "success" | "info";
 const styles: Record<AlertVariant, string> = {
     error: "border-destructive/25 bg-destructive/8 text-destructive",
     success: "border-success/25 bg-success/10 text-success",
-    info: "border-primary/20 bg-accent text-accent-foreground",
+    info: "border-info/25 bg-info/8 text-info",
 };
 
 const icons: Record<AlertVariant, ReactNode> = {
@@ -26,7 +26,7 @@ function Alert({
         <div
             role={variant === "error" ? "alert" : "status"}
             className={cn(
-                "flex gap-2.5 rounded-xl border px-3.5 py-3 text-sm",
+                "flex gap-2.5 rounded-md border border-l-4 px-3.5 py-3 text-sm",
                 styles[variant],
                 className
             )}

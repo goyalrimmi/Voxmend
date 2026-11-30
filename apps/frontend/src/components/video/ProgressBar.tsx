@@ -2,11 +2,11 @@ import type { VideoStatus } from "@/api/video.api";
 import { cn } from "@/lib/utils";
 
 const fill: Record<VideoStatus, string> = {
-    PENDING: "bg-amber-500",
-    PROCESSING: "bg-primary",
-    REVIEW: "bg-sky-500",
-    COMPLETED: "bg-emerald-500",
-    FAILED: "bg-red-500",
+    PENDING: "bg-warning",
+    PROCESSING: "bg-accent",
+    REVIEW: "bg-info",
+    COMPLETED: "bg-success",
+    FAILED: "bg-destructive",
 };
 
 export function ProgressBar({
@@ -28,7 +28,7 @@ export function ProgressBar({
             aria-valuemax={100}
             aria-valuenow={value}
             className={cn(
-                "w-full overflow-hidden rounded-full bg-muted",
+                "w-full overflow-hidden rounded-[2px] bg-muted",
                 size === "sm" && "h-1.5",
                 size === "md" && "h-2",
                 size === "lg" && "h-3"
@@ -36,15 +36,12 @@ export function ProgressBar({
         >
             <div
                 className={cn(
-                    "relative h-full rounded-full transition-[width] duration-700 ease-out",
-                    fill[status]
+                    "h-full transition-[width] duration-700 ease-out",
+                    fill[status],
+                    status === "PROCESSING" && "hatch"
                 )}
                 style={{ width: `${Math.max(value, status === "PENDING" ? 2 : 0)}%` }}
-            >
-                {status === "PROCESSING" && (
-                    <span className="absolute inset-0 animate-pulse rounded-full bg-white/25" />
-                )}
-            </div>
+            />
         </div>
     );
 }

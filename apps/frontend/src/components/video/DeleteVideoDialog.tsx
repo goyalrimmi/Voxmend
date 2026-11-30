@@ -68,16 +68,16 @@ export function DeleteVideoDialog({
                 // Clicking the backdrop (outside the panel) closes it.
                 if (event.target === event.currentTarget) close();
             }}
-            className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border bg-card p-0 text-card-foreground shadow-xl backdrop:bg-black/50 backdrop:backdrop-blur-[2px]"
+            className="m-auto w-[calc(100%-2rem)] max-w-md rounded-md border bg-card p-0 text-card-foreground shadow-2xl backdrop:bg-black/55"
         >
             {video && (
                 <div className="p-6">
                     <div className="flex items-start gap-4">
-                        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive">
                             <Trash2 className="size-5" />
                         </span>
                         <div className="min-w-0">
-                            <h2 id="delete-video-title" className="text-lg font-semibold tracking-tight">
+                            <h2 id="delete-video-title" className="font-wide text-lg font-bold">
                                 Delete this video?
                             </h2>
                             <p
@@ -108,7 +108,7 @@ export function DeleteVideoDialog({
                             size="xl"
                             onClick={confirm}
                             disabled={deleting}
-                            className="bg-destructive text-white hover:bg-destructive/85"
+                            className="bg-destructive text-card hover:bg-destructive/85"
                         >
                             {deleting ? <LoaderCircle className="animate-spin" /> : <Trash2 />}
                             {deleting ? "Deleting..." : "Delete video"}

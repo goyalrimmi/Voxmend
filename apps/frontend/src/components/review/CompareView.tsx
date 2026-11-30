@@ -62,11 +62,11 @@ export function CompareView({
         <section>
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                    <span className="flex size-8 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                    <span className="flex size-8 items-center justify-center rounded-[4px] bg-success text-card">
                         <Sparkles className="size-4" />
                     </span>
                     <div>
-                        <h2 className="font-semibold">Done! Your video is ready</h2>
+                        <h2 className="font-wide text-lg font-bold">Your video is ready</h2>
                         <p className="text-sm text-muted-foreground">{summary}</p>
                     </div>
                 </div>
@@ -194,10 +194,10 @@ export function CompareView({
                     src={video.playbackUrl}
                     controls
                     playsInline
-                    className="mt-5 aspect-video w-full rounded-xl bg-black object-contain"
+                    className="mt-5 aspect-video w-full rounded-md bg-black object-contain"
                 />
             ) : (
-                <div className="mt-5 flex aspect-video w-full items-center justify-center rounded-xl bg-muted text-sm text-muted-foreground">
+                <div className="mt-5 flex aspect-video w-full items-center justify-center rounded-md bg-muted text-sm text-muted-foreground">
                     <LoaderCircle className="mr-2 size-4 animate-spin" />
                     Preparing processed video...
                 </div>
@@ -220,15 +220,15 @@ function Stat({
     return (
         <div
             className={cn(
-                "rounded-xl border p-3",
-                highlight && "border-emerald-500/30 bg-emerald-500/5"
+                "rounded-md border p-3",
+                highlight && "border-success/30 bg-success/5"
             )}
         >
             <dt className="text-xs text-muted-foreground">{label}</dt>
             <dd
                 className={cn(
-                    "mt-1 text-lg font-semibold tracking-tight tabular-nums",
-                    highlight && "text-emerald-700 dark:text-emerald-300"
+                    "tc mt-1 text-lg font-semibold",
+                    highlight && "text-success"
                 )}
             >
                 {value}
@@ -290,10 +290,10 @@ function ComparePlayer({
             <div className="mb-2 flex items-center justify-between gap-2">
                 <span
                     className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold",
+                        "tc inline-flex items-center gap-1.5 rounded-[3px] px-2 py-0.5 text-[11px] font-medium tracking-wide uppercase",
                         tone === "before"
                             ? "bg-muted text-muted-foreground"
-                            : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : "bg-accent text-accent-foreground"
                     )}
                 >
                     {tone === "before" ? "Before" : "After"} · {label}
@@ -336,7 +336,7 @@ function ComparePlayer({
                 preload="metadata"
                 onPlay={onPlay}
                 onLoadedMetadata={(event) => setMediaDuration(event.currentTarget.duration || 0)}
-                className="aspect-video w-full rounded-xl bg-black object-contain"
+                className="aspect-video w-full rounded-md bg-black object-contain"
             />
 
             <div className="mt-3">

@@ -205,7 +205,7 @@ export function ReviewEditor({
             <div className="border-b p-5 sm:p-6">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0">
-                        <h2 className="text-lg font-semibold tracking-tight">
+                        <h2 className="font-wide text-lg font-bold">
                             {mode === "edit" ? "Edit cuts" : "Review cuts"}
                         </h2>
                         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
@@ -254,7 +254,7 @@ export function ReviewEditor({
                         onLoadedMetadata={(event) =>
                             setMediaDuration(event.currentTarget.duration || 0)
                         }
-                        className="aspect-video w-full rounded-xl bg-black object-contain"
+                        className="aspect-video w-full rounded-md bg-black object-contain"
                     />
 
                     <TimelineBar
@@ -271,13 +271,13 @@ export function ReviewEditor({
                         }))}
                     />
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted/50 px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted/50 px-4 py-3">
                         <label className="flex items-center gap-3 text-sm font-medium">
                             <Switch checked={preview} onCheckedChange={setPreview} size="sm" />
                             Preview with selected cuts skipped
                         </label>
                         {playing && preview && !auditioning && (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-primary">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
                                 <Wand2 className="size-3.5" />
                                 Playing the cleaned version
                             </span>
@@ -294,7 +294,7 @@ export function ReviewEditor({
                         <div
                             ref={transcriptRef}
                             onClick={onTranscriptClick}
-                            className="relative max-h-80 overflow-y-auto rounded-xl border bg-muted/20 p-4 text-[15px] leading-8"
+                            className="relative max-h-80 overflow-y-auto rounded-md border bg-background p-4 text-[15px] leading-8"
                         >
                             {words.length === 0 ? (
                                 <p className="text-sm text-muted-foreground">No speech was detected.</p>
@@ -307,7 +307,7 @@ export function ReviewEditor({
                                                 className={cn(
                                                     "cursor-pointer rounded px-0.5 transition-colors hover:bg-muted",
                                                     piece.index === activeWord &&
-                                                        "bg-primary/15 text-primary"
+                                                        "bg-foreground text-background"
                                                 )}
                                             >
                                                 {words[piece.index].text}
@@ -322,9 +322,9 @@ export function ReviewEditor({
                                                 title={`${CUT_KIND_LABELS[piece.cut.kind]} · click to ${selected.has(piece.cut.id) ? "keep" : "remove"}`}
                                                 onClick={() => toggle(piece.cut.id)}
                                                 className={cn(
-                                                    "rounded px-1 py-0.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                                                    "rounded-[2px] px-1 py-0.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
                                                     selected.has(piece.cut.id)
-                                                        ? "bg-red-500/10 text-red-700 line-through decoration-red-500/70 hover:bg-red-500/20 dark:text-red-300"
+                                                        ? "bg-mark text-mark-foreground line-through decoration-destructive decoration-2 hover:brightness-95"
                                                         : "underline decoration-muted-foreground/60 decoration-dashed underline-offset-4 hover:bg-muted"
                                                 )}
                                             >
@@ -341,22 +341,22 @@ export function ReviewEditor({
                 <aside className="border-t lg:border-t-0 lg:border-l" aria-labelledby="cuts-heading">
                     <div className="flex items-center justify-between px-5 pt-5 pb-3 sm:px-6 lg:px-5">
                         <h3 id="cuts-heading" className="text-sm font-semibold">
-                            Detected cuts
+                            Edit list
                         </h3>
-                        <span className="text-xs text-muted-foreground tabular-nums">
+                        <span className="tc text-[11px] text-muted-foreground">
                             {selectedCount} of {cuts.length} selected
                         </span>
                     </div>
                     <ul className="divide-y border-t lg:max-h-[46rem] lg:overflow-y-auto">
-                        {cuts.map((cut) => {
+                        {cuts.map((cut, position) => {
                             const on = selected.has(cut.id);
 
                             return (
                                 <li
                                     key={cut.id}
                                     className={cn(
-                                        "flex items-center gap-3 px-5 py-3 transition-colors sm:px-6 lg:px-5",
-                                        !on && "bg-muted/30"
+                                        "flex items-center gap-3 border-l-[3px] px-5 py-3 transition-colors sm:px-6 lg:px-4",
+                                        on ? "border-l-accent" : "border-l-transparent bg-muted/30"
                                     )}
                                 >
                                     <Switch
@@ -370,17 +370,30 @@ export function ReviewEditor({
                                         onClick={() => seek(Math.max(0, cut.start - LEAD_IN))}
                                         className="min-w-0 flex-1 text-left"
                                     >
+                                        <p className="tc flex items-baseline gap-2 text-[11px] text-muted-foreground">
+                                            <span className="text-foreground/50">
+                                                {String(position + 1).padStart(3, "0")}
+                                            </span>
+                                            <span>
+                                                {formatTimestamp(cut.start, true)} → {formatTimestamp(cut.end, true)}
+                                            </span>
+                                            <span className="ml-auto">
+                                                −{(cut.end - cut.start).toFixed(1)}s
+                                            </span>
+                                        </p>
                                         <p
                                             className={cn(
-                                                "truncate text-sm font-medium",
-                                                on ? "text-foreground" : "text-muted-foreground line-through"
+                                                "mt-1 truncate text-sm font-medium",
+                                                on
+                                                    ? "text-foreground line-through decoration-destructive decoration-2"
+                                                    : "text-muted-foreground"
                                             )}
                                         >
-                                            “{cut.text}”
+                                            {cut.text}
                                         </p>
-                                        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                                            {CUT_KIND_LABELS[cut.kind]} · {formatTimestamp(cut.start)} ·{" "}
-                                            {(cut.end - cut.start).toFixed(1)}s
+                                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                            {CUT_KIND_LABELS[cut.kind]}
+                                            {!on && " · kept"}
                                         </p>
                                     </button>
                                     <Button
@@ -399,7 +412,7 @@ export function ReviewEditor({
                 </aside>
             </div>
 
-            <div className="sticky bottom-0 z-10 rounded-b-2xl border-t bg-card/95 px-4 py-3 backdrop-blur sm:px-6 sm:py-4">
+            <div className="sticky bottom-0 z-10 rounded-b-md border-t bg-card/95 px-4 py-3 backdrop-blur sm:px-6 sm:py-4">
                 {error && (
                     <Alert variant="error" className="mb-3">
                         {error}
@@ -407,7 +420,7 @@ export function ReviewEditor({
                 )}
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                     <p className="text-sm">
-                        <span className="font-semibold tabular-nums">
+                        <span className="tc font-semibold">
                             {selectedCount} cut{selectedCount === 1 ? "" : "s"}
                         </span>{" "}
                         <span className="text-muted-foreground">
@@ -464,14 +477,14 @@ function KindChip({
             onClick={() => onToggle(!all)}
             title={all ? `Keep all ${CUT_KIND_LABELS[kind].toLowerCase()}s` : `Remove all ${CUT_KIND_LABELS[kind].toLowerCase()}s`}
             className={cn(
-                "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                "inline-flex items-center gap-2 rounded-[4px] border px-3 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
                 all
-                    ? "border-primary/30 bg-primary/10 text-primary"
+                    ? "border-foreground bg-foreground text-background"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
         >
             {CUT_KIND_LABELS[kind]}s
-            <span className="tabular-nums opacity-80">
+            <span className="tc opacity-70">
                 {selected}/{total}
             </span>
         </button>
@@ -482,7 +495,7 @@ function Legend() {
     return (
         <div className="hidden items-center gap-3 text-xs text-muted-foreground sm:flex">
             <span className="inline-flex items-center gap-1.5">
-                <span className="rounded bg-red-500/10 px-1 text-red-700 line-through decoration-red-500/70 dark:text-red-300">
+                <span className="rounded-[2px] bg-mark px-1 text-mark-foreground line-through decoration-destructive decoration-2">
                     word
                 </span>
                 removed

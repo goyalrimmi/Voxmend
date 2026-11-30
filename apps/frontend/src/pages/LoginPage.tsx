@@ -47,13 +47,13 @@ export default function LoginPage() {
 
     return (
         <AuthLayout
-            title="Welcome back"
-            description="Sign in to manage and process your videos."
+            title="Sign in"
+            description="Pick up where you left off with your recordings."
             footer={
                 <>
-                    Don't have an account?{" "}
-                    <Link to="/register" className="font-medium text-primary hover:underline">
-                        Create one
+                    New here?{" "}
+                    <Link to="/register" className="font-medium text-foreground underline decoration-accent decoration-2 underline-offset-4 hover:decoration-foreground">
+                        Create an account
                     </Link>
                 </>
             }

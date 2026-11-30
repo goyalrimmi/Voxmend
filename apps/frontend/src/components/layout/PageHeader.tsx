@@ -15,13 +15,17 @@ export function PageHeader({
         <header className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div className="min-w-0">
                 {eyebrow && (
-                    <p className="text-sm font-medium text-primary">{eyebrow}</p>
+                    <p className="tc text-[11px] font-medium tracking-[0.14em] text-muted-foreground uppercase">
+                        {eyebrow}
+                    </p>
                 )}
-                <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+                <h1 className="font-wide mt-2 text-3xl leading-[1.05] font-bold sm:text-[2.6rem]">
                     {title}
                 </h1>
                 {description && (
-                    <p className="mt-1.5 text-sm text-muted-foreground">{description}</p>
+                    <div className="mt-3 max-w-xl text-[0.95rem] text-muted-foreground">
+                        {description}
+                    </div>
                 )}
             </div>
             {actions && <div className="flex shrink-0 gap-2">{actions}</div>}

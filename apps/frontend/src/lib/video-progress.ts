@@ -264,14 +264,13 @@ export function formatSize(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Colour of the status marker (a small square, like a clip label in an editor). */
 export const STATUS_STYLES: Record<VideoStatus, string> = {
-    PENDING:
-        "bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300",
-    PROCESSING: "bg-primary/10 text-primary ring-primary/25",
-    REVIEW: "bg-sky-500/10 text-sky-700 ring-sky-500/25 dark:text-sky-300",
-    COMPLETED:
-        "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300",
-    FAILED: "bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300",
+    PENDING: "bg-warning",
+    PROCESSING: "bg-accent ring-1 ring-foreground/25",
+    REVIEW: "bg-info",
+    COMPLETED: "bg-success",
+    FAILED: "bg-destructive",
 };
 
 export const STATUS_LABELS: Record<VideoStatus, string> = {

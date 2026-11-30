@@ -4,7 +4,6 @@ import {
     ArrowLeft,
     Check,
     CircleAlert,
-    FileVideo2,
     ListChecks,
     LoaderCircle,
     RotateCcw,
@@ -290,7 +289,7 @@ function StatusView({
             <div className="space-y-6">
                 <VideoHeader video={video} onDelete={onDelete}>
                     {video.status === "REVIEW" && (
-                        <p className="mt-4 flex items-start gap-2 rounded-xl bg-sky-500/10 px-4 py-3 text-sm text-sky-800 dark:text-sky-200">
+                        <p className="mt-4 flex items-start gap-2 rounded-md border-l-4 border-info bg-info/10 px-4 py-3 text-sm text-info">
                             <ListChecks className="mt-0.5 size-4 shrink-0" />
                             Analysis complete. Choose which stutters to remove, then render
                             your video.
@@ -360,7 +359,7 @@ function StatusView({
                                     </p>
                                 )}
                             </div>
-                            <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                            <span className="tc text-4xl font-semibold">
                                 {video.processingProgress}%
                             </span>
                         </div>
@@ -427,18 +426,15 @@ function VideoHeader({
     return (
         <Card className="p-5 sm:p-6">
             <div className="flex items-start gap-4">
-                <span className="hidden size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary sm:flex">
-                    <FileVideo2 className="size-6" />
-                </span>
                 <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                        <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight sm:text-2xl">
+                        <h1 className="min-w-0 truncate font-wide text-xl font-bold sm:text-2xl">
                             {video.fileName}
                         </h1>
                         <StatusBadge status={video.status} />
                     </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                        {formatSize(video.size)} · Uploaded {formatDateTime(video.createdAt)}
+                    <p className="tc mt-1.5 text-[12px] text-muted-foreground">
+                        {formatSize(video.size)} · uploaded {formatDateTime(video.createdAt)}
                     </p>
                 </div>
                 <Button
@@ -484,9 +480,9 @@ function EditorSkeleton() {
             <Skeleton className="h-6 w-40" />
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
                 <div className="space-y-4">
-                    <Skeleton className="aspect-video w-full rounded-xl" />
+                    <Skeleton className="aspect-video w-full rounded-md" />
                     <Skeleton className="h-9 w-full rounded-lg" />
-                    <Skeleton className="h-32 w-full rounded-xl" />
+                    <Skeleton className="h-32 w-full rounded-md" />
                 </div>
                 <div className="space-y-3">
                     {Array.from({ length: 6 }, (_, index) => (
@@ -533,7 +529,7 @@ function StepTimeline({
                                 aria-hidden="true"
                                 className={cn(
                                     "absolute top-7 bottom-1 left-3 w-px -translate-x-1/2",
-                                    state === "complete" ? "bg-emerald-500/50" : "bg-border"
+                                    state === "complete" ? "bg-success/50" : "bg-border"
                                 )}
                             />
                         )}
@@ -565,24 +561,24 @@ function StepTimeline({
 
 function StepIcon({ state }: { state: StepState }) {
     const base =
-        "relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full";
+        "relative z-10 flex size-6 shrink-0 items-center justify-center rounded-[4px]";
 
     switch (state) {
         case "complete":
             return (
-                <span className={cn(base, "bg-emerald-500 text-white")}>
+                <span className={cn(base, "bg-success text-card")}>
                     <Check className="size-3.5" strokeWidth={3} />
                 </span>
             );
         case "active":
             return (
-                <span className={cn(base, "bg-primary/15 text-primary ring-4 ring-primary/10")}>
+                <span className={cn(base, "bg-accent text-accent-foreground ring-4 ring-accent/25")}>
                     <LoaderCircle className="size-3.5 animate-spin" />
                 </span>
             );
         case "failed":
             return (
-                <span className={cn(base, "bg-destructive text-white")}>
+                <span className={cn(base, "bg-destructive text-card")}>
                     <X className="size-3.5" strokeWidth={3} />
                 </span>
             );
@@ -596,13 +592,13 @@ function LoadingState() {
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <Card className="space-y-6 p-6">
                 <div className="flex gap-4">
-                    <Skeleton className="size-12 rounded-xl" />
+                    <Skeleton className="size-12 rounded-md" />
                     <div className="flex-1 space-y-2">
                         <Skeleton className="h-6 w-1/2" />
                         <Skeleton className="h-4 w-1/3" />
                     </div>
                 </div>
-                <Skeleton className="h-3 w-full rounded-full" />
+                <Skeleton className="h-3 w-full" />
             </Card>
             <Card className="space-y-4 p-6">
                 {Array.from({ length: 5 }, (_, index) => (
@@ -616,10 +612,10 @@ function LoadingState() {
 function Notice({ title, body }: { title: string; body: string }) {
     return (
         <Card className="flex flex-col items-center px-6 py-16 text-center">
-            <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+            <span className="flex size-12 items-center justify-center rounded-md bg-muted text-muted-foreground">
                 <CircleAlert className="size-6" />
             </span>
-            <h1 className="mt-4 font-semibold">{title}</h1>
+            <h1 className="font-wide mt-4 text-lg font-bold">{title}</h1>
             <p className="mt-1 max-w-sm text-sm text-muted-foreground">{body}</p>
             <Link to="/dashboard" className={cn(buttonVariants({ size: "xl" }), "mt-6")}>
                 Go to dashboard

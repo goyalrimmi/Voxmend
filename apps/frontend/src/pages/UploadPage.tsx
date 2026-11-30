@@ -2,20 +2,16 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import {
-    AudioLines,
     CloudUpload,
     FileVideo2,
-    ListChecks,
     LoaderCircle,
-    PlayCircle,
-    Scissors,
     Trash2,
     Upload,
 } from "lucide-react";
 import { getUploadUrl, registerVideo, uploadVideoToStorage } from "@/api/upload.api";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Alert } from "@/components/ui/alert";
 import { Switch } from "@/components/ui/switch";
 import { ProgressBar } from "@/components/video/ProgressBar";
@@ -50,12 +46,12 @@ function saveReviewPreference(value: boolean) {
 }
 
 const nextSteps = (reviewCuts: boolean) => [
-    { icon: CloudUpload, title: "Upload", body: "Your file goes straight to secure storage." },
-    { icon: AudioLines, title: "Transcribe", body: "Speech is transcribed word by word." },
+    { title: "Upload", body: "Your file goes straight to secure storage." },
+    { title: "Transcribe", body: "Speech is transcribed word by word." },
     reviewCuts
-        ? { icon: ListChecks, title: "Review cuts", body: "Choose which stutters to remove, and preview the result." }
-        : { icon: Scissors, title: "Remove stutters", body: "Every detected stutter is cut out automatically." },
-    { icon: PlayCircle, title: "Compare", body: "Watch the cleaned video next to the original." },
+        ? { title: "Review cuts", body: "Choose which stutters to remove, and preview the result." }
+        : { title: "Remove stutters", body: "Every detected stutter is cut out automatically." },
+    { title: "Compare", body: "Watch the cleaned video next to the original." },
 ];
 
 export default function UploadPage() {
@@ -154,7 +150,7 @@ export default function UploadPage() {
             <PageHeader
                 eyebrow="New video"
                 title="Upload a video"
-                description="We'll transcribe it, remove stutters and repeated words, and give you a clean copy."
+                description="Voxmend transcribes it, marks the stutters and repeated words, and renders a clean copy."
             />
 
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -170,27 +166,27 @@ export default function UploadPage() {
                             onDragLeave={() => setIsDragging(false)}
                             onDrop={handleDrop}
                             className={cn(
-                                "flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-16 text-center transition-colors focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none sm:py-20",
+                                "flex w-full flex-col items-center justify-center rounded-md border-2 border-dashed px-6 py-16 text-center transition-colors focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none sm:py-20",
                                 isDragging
-                                    ? "border-primary bg-primary/5"
-                                    : "border-border hover:border-primary/50 hover:bg-muted/40"
+                                    ? "border-foreground bg-mark/30"
+                                    : "border-input hover:border-foreground/60 hover:bg-background"
                             )}
                         >
                             <span
                                 className={cn(
-                                    "flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary transition-transform",
+                                    "flex size-14 items-center justify-center rounded-md bg-foreground text-background transition-transform",
                                     isDragging && "scale-110"
                                 )}
                             >
                                 <CloudUpload className="size-7" />
                             </span>
-                            <p className="mt-5 font-medium">
+                            <p className="font-wide mt-5 text-lg font-bold">
                                 {isDragging ? "Drop to select this video" : "Drag and drop a video here"}
                             </p>
                             <p className="mt-1 text-sm text-muted-foreground">
-                                or <span className="font-medium text-primary">browse your files</span>
+                                or <span className="font-medium underline decoration-accent decoration-2 underline-offset-4">browse your files</span>
                             </p>
-                            <p className="mt-4 text-xs text-muted-foreground">
+                            <p className="tc mt-4 text-[11px] text-muted-foreground">
                                 MP4, MOV, WebM and other video formats
                             </p>
                         </button>
@@ -206,17 +202,17 @@ export default function UploadPage() {
                                     controls={!busy}
                                     muted
                                     playsInline
-                                    className="aspect-video w-full rounded-xl bg-black object-contain"
+                                    className="aspect-video w-full rounded-md bg-black object-contain"
                                 />
                             )}
 
-                            <div className="flex items-center gap-3 rounded-xl border bg-muted/30 p-3">
-                                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                            <div className="flex items-center gap-3 rounded-md border bg-muted/30 p-3">
+                                <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-foreground text-background">
                                     <FileVideo2 className="size-5" />
                                 </span>
                                 <div className="min-w-0 flex-1">
                                     <p className="truncate text-sm font-medium">{file.name}</p>
-                                    <p className="text-xs text-muted-foreground">
+                                    <p className="tc text-[11px] text-muted-foreground">
                                         {formatSize(file.size)} · {file.type}
                                     </p>
                                 </div>
@@ -237,10 +233,10 @@ export default function UploadPage() {
                                 <div className="space-y-2" aria-live="polite">
                                     <div className="flex items-center justify-between text-sm">
                                         <span className="flex items-center gap-2 font-medium">
-                                            <LoaderCircle className="size-4 animate-spin text-primary" />
+                                            <LoaderCircle className="size-4 animate-spin" />
                                             {phaseLabel[phase]}
                                         </span>
-                                        <span className="text-muted-foreground tabular-nums">
+                                        <span className="tc text-[12px] text-muted-foreground">
                                             {phase === "uploading"
                                                 ? `${formatSize(uploadedBytes)} of ${formatSize(file.size)}`
                                                 : ""}
@@ -264,7 +260,7 @@ export default function UploadPage() {
                         onChange={(event) => selectFile(event.target.files?.[0] ?? null)}
                     />
 
-                    <div className="mt-5 flex items-start justify-between gap-4 rounded-xl border p-4">
+                    <div className="mt-5 flex items-start justify-between gap-4 rounded-md border p-4">
                         <div className="min-w-0">
                             <p id="review-cuts-label" className="text-sm font-medium">
                                 Review cuts before rendering
@@ -321,32 +317,31 @@ export default function UploadPage() {
                     </div>
                 </Card>
 
-                <Card className="h-fit">
-                    <CardHeader className="pb-3">
-                        <CardTitle>What happens next</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <ol className="space-y-4">
-                            {nextSteps(reviewCuts).map(({ icon: Icon, title, body }, index) => (
-                                <li key={title} className="flex gap-3">
-                                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                                        <Icon className="size-4" />
-                                    </span>
-                                    <div>
-                                        <p className="text-sm font-medium">
-                                            {index + 1}. {title}
-                                        </p>
-                                        <p className="mt-0.5 text-xs text-muted-foreground">{body}</p>
-                                    </div>
-                                </li>
-                            ))}
-                        </ol>
-                        <p className="mt-5 border-t pt-4 text-xs text-muted-foreground">
-                            You'll see live progress as soon as the upload finishes. You can
-                            leave the page; processing continues in the background.
-                        </p>
-                    </CardContent>
-                </Card>
+                <aside className="h-fit lg:border-l lg:pl-6" aria-labelledby="next-heading">
+                    <h2
+                        id="next-heading"
+                        className="tc text-[11px] tracking-[0.14em] text-muted-foreground uppercase"
+                    >
+                        What happens next
+                    </h2>
+                    <ol className="mt-4 space-y-5">
+                        {nextSteps(reviewCuts).map(({ title, body }, index) => (
+                            <li key={title} className="grid grid-cols-[2rem_1fr] gap-2">
+                                <span className="tc pt-px text-sm text-muted-foreground">
+                                    {String(index + 1).padStart(2, "0")}
+                                </span>
+                                <div>
+                                    <p className="text-sm font-semibold">{title}</p>
+                                    <p className="mt-0.5 text-[13px] text-muted-foreground">{body}</p>
+                                </div>
+                            </li>
+                        ))}
+                    </ol>
+                    <p className="mt-6 border-t pt-4 text-[13px] text-muted-foreground">
+                        Progress shows up live once the upload finishes. You can close the
+                        tab; processing carries on without you.
+                    </p>
+                </aside>
             </div>
         </>
     );
