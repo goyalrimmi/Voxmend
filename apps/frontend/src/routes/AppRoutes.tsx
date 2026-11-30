@@ -3,6 +3,7 @@ import LoginPage from "../pages/LoginPage";
 import RegisterPage from "../pages/RegisterPage";
 import DashboardPage from "../pages/DashboardPage";
 import UploadPage from "../pages/UploadPage";
+import VideoStatusPage from "../pages/VideoStatusPage";
 import ProtectedRoute from "../components/ProtectedRoute";
 import PublicRoute from "../components/PublicRoute";
 
@@ -18,6 +19,7 @@ export default function AppRoutes() {
             <Route element={<ProtectedRoute/>} >
                 <Route path="/dashboard" element={<DashboardPage />} />
                 <Route path="/upload" element={<UploadPage />} />
+                <Route path="/videos/:id" element={<VideoStatusPage />} />
             </Route>
         </Routes>
     );

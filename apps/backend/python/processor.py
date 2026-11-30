@@ -3,6 +3,7 @@ import re
 import json
 import subprocess
 import sys
+import tempfile
 import numpy as np
 from faster_whisper import WhisperModel
 
@@ -12,6 +13,21 @@ SAMPLE_RATE = 16000
 
 def report(event, **data):
     print(json.dumps({"event": event, **data}), flush=True)
+
+
+class PercentReporter:
+    """Emit `<event>` with a 0-100 percent, only when the whole number grows."""
+
+    def __init__(self, event):
+        self.event = event
+        self.last = -1
+
+    def update(self, fraction):
+        percent = int(max(0.0, min(1.0, fraction)) * 100)
+
+        if percent > self.last:
+            self.last = percent
+            report(self.event, percent=percent)
 
 
 def extract_audio(video_path):
@@ -29,10 +45,15 @@ def extract_audio(video_path):
 
     result = subprocess.run(
         command,
-        check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            "ffmpeg audio extraction failed: "
+            + result.stderr.decode(errors="replace").strip()[-2000:]
+        )
 
     if not result.stdout:
         raise ValueError("FFmpeg extracted empty audio")
@@ -167,6 +188,9 @@ def create_processed_video(input_path, output_path, candidates, duration):
     command = [
         "ffmpeg",
         "-y",
+        "-v", "error",
+        "-nostats",
+        "-progress", "pipe:1",
         "-i", input_path,
         "-filter_complex", ";".join(filters),
         "-map", "[outv]",
@@ -180,12 +204,8 @@ def create_processed_video(input_path, output_path, candidates, duration):
         output_path,
     ]
 
-    subprocess.run(
-        command,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
+    output_duration = sum(end - start for start, end in retained)
+    run_ffmpeg_with_progress(command, output_duration)
 
     report(
         "video_rendered",
@@ -193,6 +213,43 @@ def create_processed_video(input_path, output_path, candidates, duration):
         cuts=len(valid_cuts),
         progress=100,
     )
+
+
+def run_ffmpeg_with_progress(command, output_duration):
+    """Run ffmpeg with `-progress pipe:1` and report render progress."""
+    progress = PercentReporter("rendering_progress")
+
+    # stderr goes to a temp file so a chatty ffmpeg can never block on a full pipe.
+    with tempfile.TemporaryFile(mode="w+") as stderr_file:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
+            text=True,
+        )
+
+        for line in process.stdout:
+            key, _, value = line.strip().partition("=")
+
+            # Despite the name, out_time_ms is in microseconds, like out_time_us.
+            if key in ("out_time_us", "out_time_ms") and output_duration > 0:
+                try:
+                    seconds = int(value) / 1_000_000
+                except ValueError:
+                    continue
+
+                progress.update(seconds / output_duration)
+
+        return_code = process.wait()
+
+        if return_code != 0:
+            stderr_file.seek(0)
+            raise RuntimeError(
+                f"ffmpeg exited with code {return_code}: "
+                f"{stderr_file.read().strip()[-2000:]}"
+            )
+
+    progress.update(1.0)
 
 
 def main():
@@ -231,8 +288,13 @@ def main():
     )
 
     words = []
+    transcription_progress = PercentReporter("transcribing_progress")
 
+    # `segments` is a lazy generator: transcription happens as we iterate.
     for segment in segments:
+        if duration > 0:
+            transcription_progress.update(segment.end / duration)
+
         for word in segment.words or []:
             words.append({
                 "text": word.word.strip(),

@@ -23,6 +23,8 @@ interface UploadProcessedVideoInput {
     filePath: string;
     videoId: string;
     userId: string;
+    /** Called with a 0-1 fraction as the file is streamed to storage. */
+    onProgress?: (fraction: number) => void;
 }
 
 export async function downloadOriginalVideo(input: DownloadVideoInput) {
@@ -103,11 +105,24 @@ export async function uploadProcessedVideo(
     const processedStorageKey =
         `processed/${input.userId}/${input.videoId}.mp4`;
 
+    const body = createReadStream(input.filePath);
+
+    if (input.onProgress) {
+        let bytesRead = 0;
+        const onProgress = input.onProgress;
+
+        // Bytes read by the SDK closely track bytes sent for a streamed PUT.
+        body.on("data", (chunk) => {
+            bytesRead += chunk.length;
+            onProgress(bytesRead / fileStats.size);
+        });
+    }
+
     await s3Client.send(
         new PutObjectCommand({
             Bucket: bucketName,
             Key: processedStorageKey,
-            Body: createReadStream(input.filePath),
+            Body: body,
             ContentType: "video/mp4",
             ContentLength: fileStats.size,
         })

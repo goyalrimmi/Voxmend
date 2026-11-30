@@ -51,7 +51,8 @@ export default function UploadPage() {
             }
 
             setUploadComplete(true);
-            navigate("/dashboard");
+            // Take the user straight to the live status page for this video.
+            navigate(`/videos/${result.video.id}`);
 
             // console.log("Presigned URL: ", data.presignedUrl);
             // console.log("Video Key: ", data.videoKey);

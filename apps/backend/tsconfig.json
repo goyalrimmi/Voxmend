@@ -5,7 +5,7 @@
     "moduleResolution": "NodeNext",
     "types": ["node"],
 
-    "rootDir": "./src",
+    "rootDir": ".",
     "outDir": "./dist",
 
     "strict": true,
@@ -19,6 +19,6 @@
     "resolveJsonModule": true
   },
 
-  "include": ["src"],
+  "include": ["src", "workers"],
   "exclude": ["node_modules", "dist"]
 }

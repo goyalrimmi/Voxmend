@@ -1,12 +1,14 @@
 import "dotenv/config";
-import dotenv from "dotenv";
-console.log("DATABASE_URL =", process.env.DATABASE_URL);
+import { createServer } from "node:http";
 import app from "./app.js";
-
-dotenv.config();
+import { initializeWebSocket } from "./websocket/ws-server.js";
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+const httpServer = createServer(app);
+
+initializeWebSocket(httpServer);
+
+httpServer.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
 });
