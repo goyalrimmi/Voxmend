@@ -51,7 +51,7 @@ and **voxmend-ops**.
 | `voxmend-web` | Web app (page loads and contains the React root) |
 | `voxmend-postgres` | PostgreSQL (direct login), Database via API |
 | `voxmend-redis` | Redis PING, Redis via API |
-| `floci` | floci health, Video bucket, Storage via API |
+| `floci` | floci health, Video bucket, Upload CORS (the browser's preflight for direct uploads), Storage via API |
 | `puppetserver` | Puppet Server status |
 | `voxmend-node` (via NRPE) | Puppet agent run (recent, no failures), Media toolchain (ffmpeg/ffprobe/python3), Workspace disk, Load, Object storage from node |
 
