@@ -1,0 +1,17 @@
+{
+  "name": "@voxmend/e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "End-to-end tests for Voxmend, run against the running app",
+  "type": "module",
+  "scripts": {
+    "test": "node --env-file-if-exists=../../apps/backend/.env --test --test-concurrency=1 tests/api.test.mjs tests/ui.test.mjs",
+    "test:api": "node --env-file-if-exists=../../apps/backend/.env --test tests/api.test.mjs",
+    "test:ui": "node --env-file-if-exists=../../apps/backend/.env --test tests/ui.test.mjs"
+  },
+  "devDependencies": {
+    "pg": "^8.23.0",
+    "puppeteer-core": "23.11.1",
+    "socket.io-client": "^4.8.4"
+  }
+}
