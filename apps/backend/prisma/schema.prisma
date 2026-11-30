@@ -26,14 +26,16 @@ model User {
 }
 
 model Video {
-  id          String      @id @default(uuid())
-  fileName    String
-  storageKey  String      @unique
-  contentType String
-  size        Int
-  status      VideoStatus @default(PENDING)
-  userId      String
-  createdAt   DateTime    @default(now())
+  id                  String      @id @default(uuid())
+  fileName            String
+  storageKey          String      @unique
+  processedStorageKey String?
+  contentType         String
+  size                Int
+  status              VideoStatus @default(PENDING)
+  processingProgress Int @default(0)
+  userId              String
+  createdAt           DateTime    @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 

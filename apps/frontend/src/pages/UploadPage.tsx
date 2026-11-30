@@ -7,7 +7,7 @@ export default function UploadPage() {
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [error, setError] = useState("");
     const [requestingUrl, setRequestingUrl] = useState(false);
-    const [videoKey, setVideoKey] = useState("");
+    const [, setVideoKey] = useState("");
     const [uploading, setUploading] = useState(false);
     const [uploadProgress, setUploadProgress] = useState(0);
     const [uploadComplete, setUploadComplete] = useState(false);
@@ -51,6 +51,7 @@ export default function UploadPage() {
             }
 
             setUploadComplete(true);
+            navigate("/dashboard");
 
             // console.log("Presigned URL: ", data.presignedUrl);
             // console.log("Video Key: ", data.videoKey);

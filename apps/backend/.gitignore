@@ -3,3 +3,8 @@ node_modules
 .env
 
 /src/generated/prisma
+.venv/
+
+# Python generated files
+__pycache__/
+*.py[cod]

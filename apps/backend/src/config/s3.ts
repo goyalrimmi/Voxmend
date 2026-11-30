@@ -1,5 +1,4 @@
-import { S3Client } from "@aws-sdk/client-s3";
-
+import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 const endpoint = process.env.S3_ENDPOINT;
 const region = process.env.S3_REGION;
