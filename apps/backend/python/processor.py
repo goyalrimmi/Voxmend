@@ -1,14 +1,84 @@
+"""Transcribe a video, find stutters and filler words, and render a clean copy.
 
-import re
+Usage: processor.py <input_video> <output_video>
+
+Progress is reported to the worker as one JSON object per line on stdout.
+
+Environment:
+    WHISPER_MODEL         faster-whisper model size (default: "small")
+    WHISPER_LANGUAGE      force a language code such as "en" (default: auto)
+    VOXMEND_REMOVE_FILLERS  "0" to keep filler words like "um" (default: "1")
+"""
+
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
+
 import numpy as np
 from faster_whisper import WhisperModel
 
-
 SAMPLE_RATE = 16000
+
+MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")
+LANGUAGE = os.environ.get("WHISPER_LANGUAGE") or None
+REMOVE_FILLERS = os.environ.get("VOXMEND_REMOVE_FILLERS", "1") != "0"
+
+# Whisper is trained to write "clean" text and silently drops stutters and
+# fillers. A disfluent prompt nudges it to transcribe speech verbatim.
+VERBATIM_PROMPT = (
+    "Umm, let me think, like, hmm... Okay, so, uh, here's what I- I- I mean. "
+    "The the thing is, we we need to, um, you know, b- b- basically finish it."
+)
+
+# Longest phrase (in words) that is checked for an immediate repeat.
+MAX_PHRASE_WORDS = 4
+
+# Longest pause between a word and its repeat that still counts as a stutter.
+MAX_REPEAT_GAP = 1.5
+
+FILLER_WORDS = {
+    "um", "umm", "ummm", "uhm", "uh", "uhh", "uhhh", "er", "err", "erm",
+    "hmm", "hmmm", "hm", "mm", "mmm", "mhm",
+}
+
+# Words that are commonly doubled on purpose ("I had had enough",
+# "I said that that was fine"). Only kept when spoken without a pause.
+INTENTIONAL_DOUBLES = {"had", "that"}
+INTENTIONAL_DOUBLE_MAX_GAP = 0.25
+
+# Different spellings Whisper picks for the same sound.
+HOMOPHONES = {
+    "two": "to", "too": "to",
+    "four": "for", "fore": "for",
+    "their": "there", "they're": "there",
+    "you're": "your",
+    "it's": "its",
+    "won": "one",
+    "right": "write",
+}
+
+# Whisper sometimes writes small numbers as digits ("2. 2. To be honest").
+DIGITS = {
+    "0": "zero", "1": "one", "2": "to", "3": "three", "4": "for",
+    "5": "five", "6": "six", "7": "seven", "8": "eight", "9": "nine",
+}
+
+# Boundary refinement. Whisper's word timestamps can be ~0.3s off, so each
+# cut edge is moved to where speech actually starts again after a pause.
+FRAME = 0.01
+ONSET_SEARCH_BEFORE = 0.25
+ONSET_SEARCH_AFTER = 0.4
+MIN_PAUSE = 0.04
+# Keep this much of the pause in front of each word so joins sound natural.
+ONSET_MARGIN = 0.03
+# A frame is silent below this fraction of the loud speech level (~ -24 dB).
+SILENCE_RATIO = 0.06
+
+# Each kept segment is faded in/out this long to avoid clicks at the joins.
+AUDIO_FADE = 0.012
 
 
 def report(event, **data):
@@ -64,126 +134,321 @@ def extract_audio(video_path):
     )
 
 
+# --------------------------------------------------------------------------
+# Transcription
+# --------------------------------------------------------------------------
+
+
+def transcribe(audio, duration):
+    report("loading_model", model=MODEL_SIZE)
+
+    model = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
+
+    report("transcribing")
+
+    segments, info = model.transcribe(
+        audio,
+        language=LANGUAGE,
+        word_timestamps=True,
+        initial_prompt=VERBATIM_PROMPT,
+        # Conditioning on earlier (clean) text makes Whisper drift back to
+        # tidy transcripts, which hides stutters later in the video.
+        condition_on_previous_text=False,
+        vad_filter=True,
+        # Keep short stutter fragments that the default VAD would drop.
+        vad_parameters={"min_silence_duration_ms": 500, "speech_pad_ms": 200},
+    )
+
+    words = []
+    progress = PercentReporter("transcribing_progress")
+
+    # `segments` is a lazy generator: transcription happens as we iterate.
+    for segment in segments:
+        if duration > 0:
+            progress.update(segment.end / duration)
+
+        for word in segment.words or []:
+            text = word.word.strip()
+
+            if not text:
+                continue
+
+            words.append({
+                "text": text,
+                "start": round(word.start, 3),
+                "end": round(word.end, 3),
+                "probability": round(word.probability, 3),
+            })
+
+    progress.update(1.0)
+
+    report(
+        "transcription_complete",
+        language=info.language,
+        word_count=len(words),
+        words=words,
+    )
+
+    return words
+
+
+# --------------------------------------------------------------------------
+# Detection
+# --------------------------------------------------------------------------
+
+
 def normalize_word(text):
-    return re.sub(r"[^\w']", "", text.lower())
+    word = text.lower().replace("’", "'")
+    word = re.sub(r"[^\w'-]", "", word).strip("-'")
+    word = word.replace("-", "")
+    word = DIGITS.get(word, word)
+    return HOMOPHONES.get(word, word)
 
 
-def detect_repeated_words(words):
+def is_fragment_of(raw, fragment, following):
+    """True for a cut-off start of the next word: "b-" / "buh" before "but"."""
+    if not fragment or not following or fragment == following:
+        return False
+
+    # Whisper writes an explicit cut-off as "b-" or "wh-".
+    if raw.rstrip(",.").endswith("-"):
+        return following.startswith(fragment[:2]) or following[0] == fragment[0]
+
+    # Spoken fragments: consonants, optionally followed by "uh"/"h" ("buh", "th").
+    match = re.fullmatch(r"([bcdfgjklmnpqrstvwxyz]{1,3})(uh|h)?", fragment)
+    return bool(match) and following.startswith(match.group(1)) and len(following) > 2
+
+
+def detect_disfluencies(words):
+    """Return what to remove, as word ranges with the reason for each.
+
+    Every candidate removes words[first:last + 1]; the cut runs from the
+    start of `first` to the start of the word that follows `last`.
+    """
+    # Drop punctuation-only "words" (Whisper sometimes emits a lone "-"),
+    # otherwise "The - the" would not be seen as a repeat.
+    words = [w for w in words if normalize_word(w["text"])]
+    tokens = [normalize_word(w["text"]) for w in words]
     candidates = []
+    i = 0
 
-    for i in range(len(words) - 1):
-        first = words[i]
-        second = words[i + 1]
-
-        first_text = normalize_word(first["text"])
-        second_text = normalize_word(second["text"])
-
-        # Ignore incomplete speech fragments.
-        if len(first_text) < 4 or len(second_text) < 4:
-            continue
-
-        if first_text != second_text:
-            continue
-
-        first_duration = first["end"] - first["start"]
-        second_duration = second["end"] - second["start"]
-        gap = second["start"] - first["end"]
-
-        # Reject unreliable word boundaries.
-        if not (0.08 <= first_duration <= 1.0):
-            continue
-
-        if not (0.08 <= second_duration <= 1.0):
-            continue
-
-        if not (0 <= gap <= 0.8):
-            continue
-
+    def add(first, last, kind):
+        following = words[last + 1] if last + 1 < len(words) else None
         candidates.append({
-            "word": first_text,
-            "remove_start": first["start"],
-            "remove_end": first["end"],
-            "keep_start": second["start"],
-            "keep_end": second["end"],
-            "gap": round(gap, 3),
+            "kind": kind,
+            "text": " ".join(w["text"] for w in words[first:last + 1]),
+            "remove_start": words[first]["start"],
+            "remove_end": words[last]["end"],
+            "keep_start": following["start"] if following else words[last]["end"],
         })
+
+    while i < len(words):
+        token = tokens[i]
+
+        if REMOVE_FILLERS and token in FILLER_WORDS:
+            add(i, i, "filler")
+            i += 1
+            continue
+
+        # Repeated word or phrase: the first copy is the stutter. Check the
+        # longest phrase first so "we need to, we need to" is one cut.
+        repeat = 0
+        for n in range(min(MAX_PHRASE_WORDS, (len(words) - i) // 2), 0, -1):
+            if tokens[i:i + n] != tokens[i + n:i + 2 * n]:
+                continue
+
+            gap = words[i + n]["start"] - words[i + n - 1]["end"]
+
+            if gap > MAX_REPEAT_GAP:
+                continue
+
+            if n == 1 and token in INTENTIONAL_DOUBLES and gap < INTENTIONAL_DOUBLE_MAX_GAP:
+                continue
+
+            repeat = n
+            break
+
+        if repeat:
+            add(i, i + repeat - 1, "repetition")
+            i += repeat
+            continue
+
+        if i + 1 < len(words) and is_fragment_of(words[i]["text"], token, tokens[i + 1]):
+            add(i, i, "fragment")
+            i += 1
+            continue
+
+        i += 1
 
     return candidates
 
 
-def create_processed_video(input_path, output_path, candidates, duration):
+# --------------------------------------------------------------------------
+# Cutting
+# --------------------------------------------------------------------------
+
+
+def frame_energy(audio):
+    size = int(FRAME * SAMPLE_RATE)
+    usable = len(audio) // size * size
+    frames = audio[:usable].reshape(-1, size)
+    return np.sqrt((frames ** 2).mean(axis=1))
+
+
+def speech_onsets(energy):
+    """Times (seconds) where speech resumes after a pause of MIN_PAUSE+."""
+    if len(energy) == 0:
+        return np.array([])
+
+    threshold = max(np.percentile(energy, 95) * SILENCE_RATIO, 1e-4)
+    onsets = []
+    silent_run = 0
+
+    for index, value in enumerate(energy):
+        if value < threshold:
+            silent_run += 1
+            continue
+
+        if silent_run * FRAME >= MIN_PAUSE:
+            onsets.append(index * FRAME)
+
+        silent_run = 0
+
+    return np.array(onsets)
+
+
+def quietest_point(energy, start, end, fallback):
+    """Time of the lowest-energy frame between `start` and `end` seconds."""
+    lo = max(0, int(start / FRAME))
+    hi = min(len(energy), int(end / FRAME) + 1)
+
+    if hi - lo < 2:
+        return fallback
+
+    return (lo + int(np.argmin(energy[lo:hi]))) * FRAME + FRAME / 2
+
+
+def snap_to_onset(onsets, energy, target, earliest, latest):
+    """Move `target` to just before the closest real speech onset.
+
+    Only onsets within [earliest, latest] are considered. Without a pause
+    nearby (connected speech) fall back to the quietest point near `target`.
+    """
+    lo = max(earliest, target - ONSET_SEARCH_BEFORE)
+    hi = min(latest, target + ONSET_SEARCH_AFTER)
+    nearby = onsets[(onsets >= lo) & (onsets <= hi)]
+
+    if len(nearby):
+        onset = nearby[np.argmin(np.abs(nearby - target))]
+        return max(earliest, onset - ONSET_MARGIN)
+
+    return quietest_point(energy, target - 0.08, target + 0.01, target)
+
+
+def plan_cuts(candidates, audio):
+    """Turn candidates into (start, end, count) cuts aligned to the audio.
+
+    Each cut runs from the onset of the removed word(s) to the onset of the
+    word that is kept, so the natural pause before the stutter survives and
+    nothing of the kept word is clipped. Adjacent cuts ("I I I") are merged;
+    `count` is how many stutters a cut removes.
+    """
+    duration = len(audio) / SAMPLE_RATE
+    energy = frame_energy(audio)
+    onsets = speech_onsets(energy)
     cuts = []
 
     for candidate in candidates:
-        start = candidate["remove_start"]
-        end = candidate["keep_start"]
+        remove_start = candidate["remove_start"]
+        keep_start = candidate["keep_start"]
 
-        word_duration = candidate["remove_end"] - start
-        gap = candidate["gap"]
-
-        if not (0 <= start < end <= duration):
+        if not (0 <= remove_start < keep_start <= duration):
             continue
 
-        if not (0.08 <= word_duration <= 1.0):
+        start = snap_to_onset(onsets, energy, remove_start, 0.0, keep_start)
+        end = snap_to_onset(onsets, energy, keep_start, start + 0.08, duration)
+
+        if end - start < 0.05:
             continue
 
-        if not (0 <= gap <= 0.8):
-            continue
+        cuts.append([start, end, 1])
 
-        cuts.append((start, end))
-
-    # Sort and reject overlapping cuts.
     cuts.sort()
-    valid_cuts = []
+    merged = []
 
-    for start, end in cuts:
-        if valid_cuts and start < valid_cuts[-1][1]:
-            continue
+    for cut in cuts:
+        if merged and cut[0] <= merged[-1][1] + 0.05:
+            merged[-1][1] = max(merged[-1][1], cut[1])
+            merged[-1][2] += cut[2]
+        else:
+            merged.append(cut)
 
-        valid_cuts.append((start, end))
+    return [(round(float(s), 3), round(float(e), 3), n) for s, e, n in merged]
 
-    # Build retained portions of the original video.
+
+def has_video_stream(path):
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=codec_type", "-of", "csv=p=0", path],
+        capture_output=True, text=True,
+    )
+    return "video" in result.stdout
+
+
+def create_processed_video(input_path, output_path, cuts, duration):
     retained = []
     cursor = 0.0
 
-    for start, end in valid_cuts:
+    for start, end, _ in cuts:
         if start > cursor:
             retained.append((cursor, start))
 
-        cursor = end
+        cursor = max(cursor, end)
 
     if cursor < duration:
         retained.append((cursor, duration))
+
+    retained = [(s, e) for s, e in retained if e - s > 0.02]
 
     if not retained:
         raise ValueError("No valid video segments remain")
 
     report(
         "editing_video",
-        cuts=len(valid_cuts),
+        cuts=len(cuts),
         retained_segments=len(retained),
     )
 
+    with_video = has_video_stream(input_path)
     filters = []
 
     for i, (start, end) in enumerate(retained):
-        filters.append(
-            f"[0:v:0]trim=start={start}:end={end},"
-            f"setpts=PTS-STARTPTS[v{i}]"
-        )
+        length = end - start
+        fade = min(AUDIO_FADE, length / 4)
+
+        if with_video:
+            filters.append(
+                f"[0:v:0]trim=start={start}:end={end},"
+                f"setpts=PTS-STARTPTS[v{i}]"
+            )
 
         filters.append(
             f"[0:a:0]atrim=start={start}:end={end},"
-            f"asetpts=PTS-STARTPTS[a{i}]"
+            f"asetpts=PTS-STARTPTS,"
+            f"afade=t=in:st=0:d={fade},"
+            f"afade=t=out:st={length - fade}:d={fade}[a{i}]"
         )
 
-    inputs = "".join(
-        f"[v{i}][a{i}]" for i in range(len(retained))
-    )
-
-    filters.append(
-        f"{inputs}concat=n={len(retained)}:v=1:a=1[outv][outa]"
-    )
+    if with_video:
+        inputs = "".join(f"[v{i}][a{i}]" for i in range(len(retained)))
+        filters.append(f"{inputs}concat=n={len(retained)}:v=1:a=1[outv][outa]")
+        maps = ["-map", "[outv]", "-map", "[outa]"]
+        codecs = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+    else:
+        inputs = "".join(f"[a{i}]" for i in range(len(retained)))
+        filters.append(f"{inputs}concat=n={len(retained)}:v=0:a=1[outa]")
+        maps = ["-map", "[outa]"]
+        codecs = []
 
     command = [
         "ffmpeg",
@@ -193,11 +458,8 @@ def create_processed_video(input_path, output_path, candidates, duration):
         "-progress", "pipe:1",
         "-i", input_path,
         "-filter_complex", ";".join(filters),
-        "-map", "[outv]",
-        "-map", "[outa]",
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "23",
+        *maps,
+        *codecs,
         "-c:a", "aac",
         "-b:a", "128k",
         "-movflags", "+faststart",
@@ -207,10 +469,13 @@ def create_processed_video(input_path, output_path, candidates, duration):
     output_duration = sum(end - start for start, end in retained)
     run_ffmpeg_with_progress(command, output_duration)
 
+    removed = sum(n for _, _, n in cuts)
+
     report(
         "video_rendered",
         output=output_path,
-        cuts=len(valid_cuts),
+        cuts=removed,
+        seconds_removed=round(duration - output_duration, 2),
         progress=100,
     )
 
@@ -271,63 +536,27 @@ def main():
         duration_seconds=round(duration, 2),
     )
 
-    report("loading_model", model="base")
-
-    model = WhisperModel(
-        "base",
-        device="cpu",
-        compute_type="int8",
-    )
-
-    report("transcribing")
-
-    segments, info = model.transcribe(
-        audio,
-        word_timestamps=True,
-        vad_filter=True,
-    )
-
-    words = []
-    transcription_progress = PercentReporter("transcribing_progress")
-
-    # `segments` is a lazy generator: transcription happens as we iterate.
-    for segment in segments:
-        if duration > 0:
-            transcription_progress.update(segment.end / duration)
-
-        for word in segment.words or []:
-            words.append({
-                "text": word.word.strip(),
-                "start": round(word.start, 3),
-                "end": round(word.end, 3),
-            })
-
-    report(
-        "transcription_complete",
-        language=info.language,
-        word_count=len(words),
-        words=words,
-    )
-
-    candidates = detect_repeated_words(words)
+    words = transcribe(audio, duration)
+    candidates = detect_disfluencies(words)
+    cuts = plan_cuts(candidates, audio)
 
     report(
         "repetition_detection_complete",
-        candidate_count=len(candidates),
+        candidate_count=sum(n for _, _, n in cuts),
         candidates=candidates,
     )
 
     create_processed_video(
         video_path,
         output_path,
-        candidates,
+        cuts,
         duration,
     )
 
     report(
         "processing_complete",
         output=output_path,
-        repetitions_detected=len(candidates),
+        repetitions_detected=sum(n for _, _, n in cuts),
     )
 
 
