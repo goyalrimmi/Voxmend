@@ -7,6 +7,7 @@ import {
   getVideo,
   getVideoAnalysis,
   renderVideo,
+  deleteVideo,
 } from "../controllers/video.controller.js";
 
 const router = Router();
@@ -19,5 +20,6 @@ router.get("/:id", getVideo);
 router.get("/:id/playback", getVideoPlaybackUrl);
 router.get("/:id/analysis", getVideoAnalysis);
 router.post("/:id/render", renderVideo);
+router.delete("/:id", deleteVideo);
 
 export default router;

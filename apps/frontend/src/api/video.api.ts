@@ -89,3 +89,7 @@ export async function renderVideo(
 ): Promise<void> {
   await api.post(`/videos/${videoId}/render`, { cutIds });
 }
+
+export async function deleteVideo(videoId: string): Promise<void> {
+  await api.delete(`/videos/${videoId}`);
+}

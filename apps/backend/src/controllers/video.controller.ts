@@ -1,5 +1,5 @@
 import { Request, Response } from "express";
-import { HeadObjectCommand } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import prisma from "../config/prisma.js";
 import { s3Client } from "../config/s3.js";
 import {
@@ -9,7 +9,10 @@ import {
   type VideoJobData,
 } from "../queues/video.queue.js";
 import { createPlaybackUrl } from "../services/playback.service.js";
-import { publishVideoProgress } from "../services/progress-publisher.js";
+import {
+  clearVideoProgress,
+  publishVideoProgress,
+} from "../services/progress-publisher.js";
 import { parseCuts, parseTranscript } from "../types/cuts.js";
 
 const videoSelect = {
@@ -398,5 +401,78 @@ export async function renderVideo(req: Request, res: Response) {
     console.error("Failed to start render:", error);
 
     return res.status(500).json({ message: "Failed to start render" });
+  }
+}
+
+/** Remove jobs for this video that haven't started yet. */
+async function removePendingJobs(videoId: string) {
+  const jobs = await videoQueue.getJobs([
+    "waiting",
+    "delayed",
+    "prioritized",
+  ]);
+
+  await Promise.all(
+    jobs
+      .filter((job) => job?.data?.videoId === videoId)
+      .map((job) =>
+        // A job that just started is locked; the worker notices the
+        // video is gone and stops on its own.
+        job.remove().catch(() => undefined)
+      )
+  );
+}
+
+export async function deleteVideo(req: Request, res: Response) {
+  try {
+    const userId = req.user?.id;
+    const videoId = getVideoId(req);
+
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    const video = await prisma.video.findFirst({
+      where: { id: videoId, userId },
+      select: { storageKey: true, processedStorageKey: true },
+    });
+
+    if (!video) {
+      return res.status(404).json({ message: "Video not found" });
+    }
+
+    await removePendingJobs(videoId);
+
+    const deleted = await prisma.video.deleteMany({
+      where: { id: videoId, userId },
+    });
+
+    if (deleted.count === 0) {
+      return res.status(404).json({ message: "Video not found" });
+    }
+
+    // The record is gone; storage and cache cleanup is best effort.
+    const keys = [video.storageKey, video.processedStorageKey].filter(
+      (key): key is string => Boolean(key)
+    );
+
+    const results = await Promise.allSettled([
+      ...keys.map((Key) =>
+        s3Client.send(new DeleteObjectCommand({ Bucket: bucketName, Key }))
+      ),
+      clearVideoProgress(videoId),
+    ]);
+
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error("Video cleanup after delete failed:", result.reason);
+      }
+    }
+
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    console.error("Delete video error:", error);
+
+    return res.status(500).json({ message: "Failed to delete video" });
   }
 }

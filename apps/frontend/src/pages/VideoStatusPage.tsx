@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
     ArrowLeft,
     Check,
@@ -8,6 +8,7 @@ import {
     ListChecks,
     LoaderCircle,
     RotateCcw,
+    Trash2,
     Upload,
     X,
 } from "lucide-react";
@@ -42,6 +43,7 @@ import { ProgressBar } from "@/components/video/ProgressBar";
 import { LiveIndicator } from "@/components/video/LiveIndicator";
 import { ReviewEditor } from "@/components/review/ReviewEditor";
 import { CompareView } from "@/components/review/CompareView";
+import { DeleteVideoDialog } from "@/components/video/DeleteVideoDialog";
 
 export default function VideoStatusPage() {
     const { id: videoId = "" } = useParams();
@@ -53,6 +55,8 @@ export default function VideoStatusPage() {
     // Bumped on every render request so the analysis is fetched fresh after.
     const [renderCount, setRenderCount] = useState(0);
     const playbackRequestedRef = useRef(false);
+    const [confirmDelete, setConfirmDelete] = useState(false);
+    const navigate = useNavigate();
 
     const mergeSnapshot = useCallback((snapshot: VideoSnapshot) => {
         setVideo((current) =>
@@ -235,8 +239,20 @@ export default function VideoStatusPage() {
                     onEdit={() => setEditing(true)}
                     onCancelEdit={() => setEditing(false)}
                     onSubmitted={handleSubmitted}
+                    onDelete={() => setConfirmDelete(true)}
                 />
             )}
+
+            <DeleteVideoDialog
+                video={confirmDelete ? video : null}
+                onClose={() => setConfirmDelete(false)}
+                onDeleted={() =>
+                    navigate("/dashboard", {
+                        replace: true,
+                        state: { deletedFileName: video?.fileName },
+                    })
+                }
+            />
         </>
     );
 }
@@ -251,6 +267,7 @@ function StatusView({
     onEdit,
     onCancelEdit,
     onSubmitted,
+    onDelete,
 }: {
     video: Video;
     analysisKey: string | null;
@@ -259,6 +276,7 @@ function StatusView({
     onEdit: () => void;
     onCancelEdit: () => void;
     onSubmitted: () => void;
+    onDelete: () => void;
 }) {
     const failed = video.status === "FAILED";
     const completed = video.status === "COMPLETED";
@@ -270,7 +288,7 @@ function StatusView({
     if (video.status === "REVIEW" || (editing && (completed || failed))) {
         return (
             <div className="space-y-6">
-                <VideoHeader video={video}>
+                <VideoHeader video={video} onDelete={onDelete}>
                     {video.status === "REVIEW" && (
                         <p className="mt-4 flex items-start gap-2 rounded-xl bg-sky-500/10 px-4 py-3 text-sm text-sky-800 dark:text-sky-200">
                             <ListChecks className="mt-0.5 size-4 shrink-0" />
@@ -307,7 +325,7 @@ function StatusView({
     if (completed) {
         return (
             <div className="space-y-6">
-                <VideoHeader video={video}>
+                <VideoHeader video={video} onDelete={onDelete}>
                     <div className="mt-6 border-t pt-6">
                         <CompareView
                             key={analysisKey ?? "none"}
@@ -331,7 +349,7 @@ function StatusView({
     return (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0 space-y-6">
-                <VideoHeader video={video}>
+                <VideoHeader video={video} onDelete={onDelete}>
                     <div className="mt-8" aria-live="polite">
                         <div className="mb-3 flex items-end justify-between gap-4">
                             <div className="min-w-0">
@@ -397,7 +415,15 @@ function StatusView({
     );
 }
 
-function VideoHeader({ video, children }: { video: Video; children?: React.ReactNode }) {
+function VideoHeader({
+    video,
+    onDelete,
+    children,
+}: {
+    video: Video;
+    onDelete: () => void;
+    children?: React.ReactNode;
+}) {
     return (
         <Card className="p-5 sm:p-6">
             <div className="flex items-start gap-4">
@@ -415,6 +441,16 @@ function VideoHeader({ video, children }: { video: Video; children?: React.React
                         {formatSize(video.size)} · Uploaded {formatDateTime(video.createdAt)}
                     </p>
                 </div>
+                <Button
+                    variant="outline"
+                    onClick={onDelete}
+                    aria-label="Delete video"
+                    title="Delete video"
+                    className="shrink-0 text-muted-foreground hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive max-sm:size-8 max-sm:px-0"
+                >
+                    <Trash2 />
+                    <span className="max-sm:hidden">Delete</span>
+                </Button>
             </div>
             {children}
         </Card>

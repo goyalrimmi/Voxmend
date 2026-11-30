@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
     ChevronRight,
     CircleAlert,
@@ -10,6 +10,7 @@ import {
     LoaderCircle,
     RefreshCw,
     Search,
+    Trash2,
     Upload,
     type LucideIcon,
 } from "lucide-react";
@@ -35,6 +36,7 @@ import { Alert } from "@/components/ui/alert";
 import { StatusBadge } from "@/components/video/StatusBadge";
 import { ProgressBar } from "@/components/video/ProgressBar";
 import { LiveIndicator } from "@/components/video/LiveIndicator";
+import { DeleteVideoDialog } from "@/components/video/DeleteVideoDialog";
 
 type Filter = "all" | "active" | "review" | "completed" | "failed";
 
@@ -55,12 +57,23 @@ export default function DashboardPage() {
     const [error, setError] = useState("");
     const [filter, setFilter] = useState<Filter>("all");
     const [query, setQuery] = useState("");
+    const [pendingDelete, setPendingDelete] = useState<Video | null>(null);
+
+    // Set when arriving here right after deleting a video on its own page.
+    const location = useLocation();
+    const navigate = useNavigate();
+    const [deletedName, setDeletedName] = useState<string | null>(
+        () => (location.state as { deletedFileName?: string } | null)?.deletedFileName ?? null
+    );
 
     const knownVideoIdsRef = useRef<Set<string>>(new Set());
     const initialLoadDoneRef = useRef(false);
     const hasConnectedRef = useRef(false);
+    // Late progress events for deleted videos must not bring them back.
+    const deletedIdsRef = useRef<Set<string>>(new Set());
 
     const applyVideos = useCallback((data: Video[]) => {
+        data = data.filter((video) => !deletedIdsRef.current.has(video.id));
         knownVideoIdsRef.current = new Set(data.map((video) => video.id));
 
         // A live event may have arrived while the request was in flight,
@@ -112,6 +125,8 @@ export default function DashboardPage() {
             hasConnectedRef.current = true;
         },
         onProgress: (event) => {
+            if (deletedIdsRef.current.has(event.videoId)) return;
+
             if (!knownVideoIdsRef.current.has(event.videoId)) {
                 // A video uploaded from another tab: load it into the list.
                 if (initialLoadDoneRef.current) {
@@ -136,6 +151,19 @@ export default function DashboardPage() {
             .then(applyVideos, handleLoadError)
             .finally(handleLoadDone);
     }, [applyVideos, handleLoadError, handleLoadDone]);
+
+    // Drop the router state so a refresh doesn't show the notice again.
+    useEffect(() => {
+        if (location.state) navigate(location.pathname, { replace: true, state: null });
+    }, [location.state, location.pathname, navigate]);
+
+    const handleDeleted = (videoId: string) => {
+        deletedIdsRef.current.add(videoId);
+        knownVideoIdsRef.current.delete(videoId);
+        setDeletedName(pendingDelete?.fileName ?? null);
+        setPendingDelete(null);
+        setVideos((current) => current.filter((video) => video.id !== videoId));
+    };
 
     const handleRefresh = () => {
         setRefreshing(true);
@@ -283,6 +311,25 @@ export default function DashboardPage() {
                     </div>
                 </div>
 
+                {deletedName && (
+                    <div className="border-b p-4">
+                        <Alert variant="success" className="[&>div]:flex-1">
+                            <div className="flex items-center justify-between gap-3">
+                                <span className="min-w-0 break-all">
+                                    Deleted <span className="font-medium">{deletedName}</span>.
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setDeletedName(null)}
+                                    className="shrink-0 text-xs font-medium underline-offset-4 hover:underline"
+                                >
+                                    Dismiss
+                                </button>
+                            </div>
+                        </Alert>
+                    </div>
+                )}
+
                 {error && (
                     <div className="border-b p-4">
                         <Alert variant="error">{error}</Alert>
@@ -314,13 +361,34 @@ export default function DashboardPage() {
                 ) : (
                     <ul className="divide-y">
                         {visibleVideos.map((video) => (
-                            <li key={video.id}>
+                            <li
+                                key={video.id}
+                                className="flex items-center transition-colors hover:bg-muted/40 has-[a:focus-visible]:bg-muted/40"
+                            >
                                 <VideoRow video={video} />
+                                <div className="pr-3 sm:pr-4">
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => setPendingDelete(video)}
+                                        aria-label={`Delete ${video.fileName}`}
+                                        title="Delete video"
+                                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                    >
+                                        <Trash2 />
+                                    </Button>
+                                </div>
                             </li>
                         ))}
                     </ul>
                 )}
             </Card>
+
+            <DeleteVideoDialog
+                video={pendingDelete}
+                onClose={() => setPendingDelete(null)}
+                onDeleted={handleDeleted}
+            />
         </>
     );
 }
@@ -391,7 +459,7 @@ function VideoRow({ video }: { video: Video }) {
     return (
         <Link
             to={`/videos/${video.id}`}
-            className="group flex items-center gap-4 p-4 transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none sm:p-5"
+            className="group flex min-w-0 flex-1 items-center gap-4 p-4 pr-2 focus-visible:outline-none sm:p-5 sm:pr-3"
         >
             <span
                 className={cn(

@@ -1,6 +1,6 @@
 import "dotenv/config";
 
-import { Job, Worker } from "bullmq";
+import { Job, UnrecoverableError, Worker } from "bullmq";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
@@ -16,7 +16,10 @@ import {
     type VideoJobData,
 } from "../src/queues/video.queue.js";
 import redisConnection from "../src/utils/redis.js";
-import { publishVideoProgress } from "../src/services/progress-publisher.js";
+import {
+    clearVideoProgress,
+    publishVideoProgress,
+} from "../src/services/progress-publisher.js";
 import type {
     VideoProcessingStatus,
     VideoProgressResult,
@@ -26,6 +29,7 @@ import { parseCuts, parseTranscript, type VideoCut } from "../src/types/cuts.js"
 
 import {
     cleanupWorkspace,
+    deleteStoredObject,
     downloadOriginalVideo,
     uploadProcessedVideo,
 } from "./utils/videoStorage.js";
@@ -144,6 +148,7 @@ class ProgressReporter {
     private lastStep: VideoStep | null = null;
     private lastMessage: string | undefined;
     private chain: Promise<void> = Promise.resolve();
+    private stopped = false;
 
     constructor(
         private readonly job: Job<VideoJobData>,
@@ -157,6 +162,11 @@ class ProgressReporter {
 
     get step() {
         return this.lastStep;
+    }
+
+    /** Drop every report from now on (the video no longer exists). */
+    stop() {
+        this.stopped = true;
     }
 
     /** Wait for every queued report to finish. */
@@ -183,6 +193,8 @@ class ProgressReporter {
         message: string,
         options: ReportOptions
     ) {
+        if (this.stopped) return;
+
         const status = options.status ?? "PROCESSING";
         const rounded = Math.max(0, Math.min(100, Math.round(rawProgress)));
         const progress = options.allowDecrease
@@ -236,12 +248,28 @@ class ProgressReporter {
     }
 }
 
+/** The user deleted the video while a job for it was running. */
+class VideoDeletedError extends UnrecoverableError {
+    constructor() {
+        super("Video was deleted");
+        this.name = "VideoDeletedError";
+    }
+}
+
+async function videoExists(videoId: string) {
+    return (await prisma.video.count({ where: { id: videoId } })) > 0;
+}
+
+/** How often to check whether the video was deleted during processing. */
+const DELETION_CHECK_MS = 3000;
+
 interface ProcessorResult {
     stuttersRemoved: number;
     outputDuration?: number;
 }
 
 async function runPythonProcessor(
+    videoId: string,
     args: string[],
     reporter: ProgressReporter,
     ranges: ProgressRanges
@@ -272,8 +300,45 @@ async function runPythonProcessor(
         child.once("close", (code) => resolve(code ?? -1));
     });
 
+    // Stop early if the user deletes the video mid-run.
+    let deleted = false;
+    const deletionCheck = setInterval(() => {
+        videoExists(videoId)
+            .then((exists) => {
+                if (exists || deleted) return;
+
+                deleted = true;
+                console.log("Video was deleted, stopping the processor.");
+                child.kill("SIGTERM");
+            })
+            .catch(() => undefined);
+    }, DELETION_CHECK_MS);
+
+    try {
+        return await readProcessorOutput(
+            child,
+            exitPromise,
+            reporter,
+            ranges,
+            () => stderr
+        );
+    } catch (error) {
+        throw deleted ? new VideoDeletedError() : error;
+    } finally {
+        clearInterval(deletionCheck);
+    }
+}
+
+async function readProcessorOutput(
+    child: ReturnType<typeof spawn>,
+    exitPromise: Promise<number>,
+    reporter: ProgressReporter,
+    ranges: ProgressRanges,
+    getStderr: () => string
+): Promise<ProcessorResult> {
+
     const lines = createInterface({
-        input: child.stdout,
+        input: child.stdout!,
         crlfDelay: Infinity,
     });
 
@@ -353,7 +418,7 @@ async function runPythonProcessor(
     if (exitCode !== 0) {
         throw new Error(
             `Python processor exited with code ${exitCode}. ${
-                processorError ?? stderr
+                processorError ?? getStderr()
             }`
         );
     }
@@ -419,6 +484,7 @@ async function renderAndPublish(
     );
 
     const { stuttersRemoved, outputDuration } = await runPythonProcessor(
+        ctx.job.data.videoId,
         ["render", input.filePath, outputPath, cutsPath],
         ctx.reporter,
         ranges
@@ -459,7 +525,7 @@ async function renderAndPublish(
     // the final state so none of them can overwrite it.
     await ctx.reporter.flush();
 
-    await prisma.video.updateMany({
+    const completed = await prisma.video.updateMany({
         where: { id: videoId, userId, storageKey },
         data: {
             status: "COMPLETED",
@@ -469,6 +535,14 @@ async function renderAndPublish(
             processedDuration: outputDuration ?? null,
         },
     });
+
+    if (completed.count === 0) {
+        // Deleted while rendering: don't leave the new file behind.
+        await deleteStoredObject(upload.processedStorageKey).catch((error) =>
+            console.error("Failed to delete orphaned processed video:", error)
+        );
+        throw new VideoDeletedError();
+    }
 
     // The WebSocket server attaches a playback URL to this event.
     await ctx.reporter.report(100, "done", "Done!", {
@@ -504,6 +578,7 @@ async function processVideo(ctx: JobContext) {
     const analysisPath = join(download.workspace, "analysis.json");
 
     await runPythonProcessor(
+        ctx.job.data.videoId,
         ["analyze", download.filePath, analysisPath],
         ctx.reporter,
         PROCESS_RANGES
@@ -642,6 +717,23 @@ const videoWorker = new Worker<VideoJobData>(
                 useWorkspace: (path) => workspaces.push(path),
             });
         } catch (error) {
+            // Any failure after the video was deleted (missing row, missing
+            // S3 object, killed processor) just ends the job quietly.
+            const deleted =
+                error instanceof VideoDeletedError ||
+                !(await videoExists(videoId).catch(() => true));
+
+            if (deleted) {
+                reporter.stop();
+                await reporter.flush();
+                await clearVideoProgress(videoId).catch(() => undefined);
+                console.log("Video was deleted; job stopped without retrying.");
+
+                throw error instanceof VideoDeletedError
+                    ? error
+                    : new VideoDeletedError();
+            }
+
             const isFinalAttempt = attempt >= attempts;
 
             console.error("Video job failed:", error);

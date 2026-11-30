@@ -58,6 +58,11 @@ export async function getLastVideoProgress(
     }
 }
 
+/** Forget the cached latest event, e.g. after the video was deleted. */
+export async function clearVideoProgress(videoId: string): Promise<void> {
+    await publisher.del(lastVideoProgressKey(videoId));
+}
+
 export async function closeProgressPublisher(): Promise<void> {
     await publisher.quit();
 }

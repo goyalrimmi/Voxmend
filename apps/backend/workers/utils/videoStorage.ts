@@ -1,5 +1,6 @@
 
 import {
+    DeleteObjectCommand,
     GetObjectCommand,
     PutObjectCommand,
 } from "@aws-sdk/client-s3";
@@ -141,6 +142,16 @@ export async function uploadProcessedVideo(
         processedStorageKey,
         fileSize: fileStats.size,
     };
+}
+
+export async function deleteStoredObject(key: string) {
+    const bucketName = process.env.S3_BUCKET_NAME;
+
+    if (!bucketName) {
+        throw new Error("S3_BUCKET_NAME is not configured");
+    }
+
+    await s3Client.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
 }
 
 export async function cleanupWorkspace(workspace: string) {
