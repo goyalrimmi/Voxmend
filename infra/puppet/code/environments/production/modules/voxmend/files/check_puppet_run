@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""NRPE check: did the Puppet agent run recently, and without failures?
+
+Reads the agent's last_run_summary.yaml (plain key/value YAML, parsed
+without third-party modules).
+"""
+
+import argparse
+import sys
+import time
+
+OK, WARNING, CRITICAL, UNKNOWN = 0, 1, 2, 3
+LABELS = ["OK", "WARNING", "CRITICAL", "UNKNOWN"]
+
+
+def finish(code, message, perf=""):
+    print(f"PUPPET {LABELS[code]} - {message}" + (f" | {perf}" if perf else ""))
+    sys.exit(code)
+
+
+def parse_summary(path):
+    sections, current = {}, None
+    with open(path, encoding="utf-8") as handle:
+        for raw in handle:
+            line = raw.rstrip()
+            if not line or line.startswith("---") or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" ") and line.endswith(":"):
+                current = sections.setdefault(line[:-1], {})
+            elif current is not None and ":" in line:
+                key, _, value = line.strip().partition(":")
+                current[key.strip()] = value.strip().strip("\"'")
+    return sections
+
+
+def number(sections, section, key):
+    try:
+        return float(sections.get(section, {}).get(key, 0))
+    except ValueError:
+        return 0.0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--file", required=True)
+    parser.add_argument("--warning", type=int, default=900, help="seconds since last run")
+    parser.add_argument("--critical", type=int, default=3600, help="seconds since last run")
+    args = parser.parse_args()
+
+    try:
+        summary = parse_summary(args.file)
+    except FileNotFoundError:
+        finish(CRITICAL, f"no run summary at {args.file}; the agent has not completed a run yet")
+    except OSError as error:
+        finish(UNKNOWN, f"cannot read {args.file}: {error}")
+
+    last_run = number(summary, "time", "last_run")
+    if not last_run:
+        finish(UNKNOWN, "run summary has no last_run time")
+
+    age = int(time.time() - last_run)
+    failed = int(number(summary, "resources", "failed"))
+    failed_to_restart = int(number(summary, "resources", "failed_to_restart"))
+    changed = int(number(summary, "resources", "changed"))
+    total = int(number(summary, "resources", "total"))
+    version = summary.get("version", {}).get("config", "")
+    perf = (
+        f"age={age}s;{args.warning};{args.critical};0 failed={failed};;1;0 "
+        f"changed={changed};;;0 resources={total};;;0"
+    )
+
+    # A run that couldn't get a catalog (compile error, server down) still
+    # writes a summary, just with no catalog version and no resources.
+    if not version or total == 0:
+        finish(CRITICAL, f"last run ({age}s ago) did not apply a catalog: it could not be compiled or fetched; see the agent log", perf)
+    if failed or failed_to_restart:
+        finish(CRITICAL, f"{failed + failed_to_restart} resource(s) failed in the last run ({age}s ago)", perf)
+    if age >= args.critical:
+        finish(CRITICAL, f"last run was {age}s ago", perf)
+    if age >= args.warning:
+        finish(WARNING, f"last run was {age}s ago", perf)
+    finish(OK, f"last run {age}s ago, {total} resources, {changed} changed, catalog {version}", perf)
+
+
+if __name__ == "__main__":
+    main()

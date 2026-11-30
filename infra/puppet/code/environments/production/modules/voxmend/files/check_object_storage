@@ -1,0 +1,26 @@
+#!/bin/sh
+# NRPE check: the node can reach the video bucket.
+# Usage: check_object_storage <endpoint>/<bucket>
+#
+# An unsigned HEAD is enough: 200 (public, e.g. floci) or 403 (private
+# bucket on AWS) both mean the bucket exists and the endpoint answers.
+url="${1:?usage: check_object_storage <bucket-url>}"
+
+result=$(curl -s -o /dev/null -I --max-time 10 -w '%{http_code} %{time_total}' "$url")
+code=${result% *}
+elapsed=${result#* }
+
+case "$code" in
+    200|403)
+        echo "STORAGE OK - $url answered HTTP $code in ${elapsed}s | time=${elapsed}s"
+        exit 0 ;;
+    404)
+        echo "STORAGE CRITICAL - bucket not found at $url"
+        exit 2 ;;
+    000)
+        echo "STORAGE CRITICAL - cannot reach $url"
+        exit 2 ;;
+    *)
+        echo "STORAGE CRITICAL - $url answered HTTP $code"
+        exit 2 ;;
+esac

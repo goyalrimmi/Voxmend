@@ -1,0 +1,16 @@
+#!/bin/sh
+# NRPE check: the tools the video processor shells out to are installed.
+missing=""
+for tool in ffmpeg ffprobe python3; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+
+if [ -n "$missing" ]; then
+    echo "MEDIA CRITICAL - missing:$missing"
+    exit 2
+fi
+
+ffmpeg_version=$(ffmpeg -hide_banner -version 2>/dev/null | head -n1 | awk '{print $3}')
+python_version=$(python3 -c 'import platform; print(platform.python_version())')
+echo "MEDIA OK - ffmpeg $ffmpeg_version, python $python_version"
+exit 0

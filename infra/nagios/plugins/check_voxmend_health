@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Nagios plugin for the Voxmend API health endpoint (GET /api/health).
+
+Modes:
+  overall    OK when every dependency is up; WARNING/CRITICAL on slow
+             responses (-w/-c in seconds); CRITICAL when anything is down.
+  workers    Number of video workers connected to the queue (-w/-c are
+             minimums: alert when fewer are connected).
+  backlog    Jobs waiting to be processed (-w/-c are maximums).
+  failed     Failed jobs kept in the queue (-w/-c are maximums).
+  component  One dependency from the API's point of view (--component
+             database|redis|storage).
+"""
+
+import argparse
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+OK, WARNING, CRITICAL, UNKNOWN = 0, 1, 2, 3
+LABELS = {OK: "OK", WARNING: "WARNING", CRITICAL: "CRITICAL", UNKNOWN: "UNKNOWN"}
+
+
+def finish(code, message, perfdata=""):
+    line = f"VOXMEND {LABELS[code]} - {message}"
+    if perfdata:
+        line += f" | {perfdata}"
+    print(line)
+    sys.exit(code)
+
+
+def fetch(url, timeout):
+    """Return (payload, seconds). A 503 still carries a useful body."""
+    started = time.monotonic()
+    request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read()
+    except urllib.error.HTTPError as error:
+        body = error.read()
+        if error.code != 503:
+            finish(CRITICAL, f"HTTP {error.code} from {url}")
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        reason = getattr(error, "reason", error)
+        finish(CRITICAL, f"cannot reach {url}: {reason}")
+    elapsed = time.monotonic() - started
+
+    try:
+        return json.loads(body), elapsed
+    except ValueError:
+        finish(CRITICAL, f"invalid JSON from {url}")
+
+
+def above(value, warn, crit):
+    if crit is not None and value >= crit:
+        return CRITICAL
+    if warn is not None and value >= warn:
+        return WARNING
+    return OK
+
+
+def below(value, warn, crit):
+    if crit is not None and value < crit:
+        return CRITICAL
+    if warn is not None and value < warn:
+        return WARNING
+    return OK
+
+
+class Parser(argparse.ArgumentParser):
+    """Bad arguments are a configuration problem: report UNKNOWN, not CRITICAL."""
+
+    def error(self, message):
+        finish(UNKNOWN, f"bad arguments: {message}")
+
+
+def main():
+    parser = Parser(description=__doc__.splitlines()[0])
+    parser.add_argument("--url", required=True)
+    parser.add_argument(
+        "--mode",
+        choices=["overall", "workers", "backlog", "failed", "component"],
+        default="overall",
+    )
+    parser.add_argument("--component", choices=["database", "redis", "storage"])
+    parser.add_argument("-w", "--warning", type=float)
+    parser.add_argument("-c", "--critical", type=float)
+    parser.add_argument("-t", "--timeout", type=float, default=10)
+    args = parser.parse_args()
+
+    payload, elapsed = fetch(args.url, args.timeout)
+    checks = payload.get("checks") or {}
+    queue = checks.get("queue") or {}
+
+    if args.mode == "overall":
+        down = [name for name, item in checks.items() if item.get("status") != "up"]
+        perf = f"time={elapsed:.3f}s;{args.warning or ''};{args.critical or ''};0"
+        for name in ("database", "redis", "storage"):
+            if "latencyMs" in checks.get(name, {}):
+                perf += f" {name}={checks[name]['latencyMs']}ms"
+        if down:
+            details = ", ".join(
+                f"{name}: {checks[name].get('error', 'down')}" for name in down
+            )
+            finish(CRITICAL, f"degraded ({details})", perf)
+        code = above(elapsed, args.warning, args.critical)
+        uptime = payload.get("uptimeSeconds")
+        finish(code, f"all dependencies up, responded in {elapsed:.2f}s, uptime {uptime}s", perf)
+
+    if args.mode == "component":
+        if not args.component:
+            finish(UNKNOWN, "--component is required with --mode component")
+        item = checks.get(args.component)
+        if not item:
+            finish(UNKNOWN, f"no '{args.component}' check in the response")
+        latency = item.get("latencyMs", 0)
+        perf = f"latency={latency}ms"
+        if item.get("status") != "up":
+            finish(CRITICAL, f"{args.component} down: {item.get('error', 'unknown error')}", perf)
+        finish(OK, f"{args.component} up ({latency} ms)", perf)
+
+    if queue.get("status") != "up":
+        finish(CRITICAL, f"queue unavailable: {queue.get('error', 'unknown error')}")
+
+    if args.mode == "workers":
+        workers = int(queue.get("workers", 0))
+        code = below(workers, args.warning, args.critical)
+        message = (
+            f"{workers} video worker(s) connected"
+            if workers
+            else "no video worker connected; uploads will wait in the queue"
+        )
+        finish(code, message, f"workers={workers};{args.warning or ''};{args.critical or ''};0")
+
+    if args.mode == "backlog":
+        waiting = int(queue.get("waiting", 0)) + int(queue.get("delayed", 0))
+        active = int(queue.get("active", 0))
+        code = above(waiting, args.warning, args.critical)
+        finish(
+            code,
+            f"{waiting} job(s) waiting, {active} processing",
+            f"waiting={waiting};{args.warning or ''};{args.critical or ''};0 active={active};;;0",
+        )
+
+    if args.mode == "failed":
+        failed = int(queue.get("failed", 0))
+        code = above(failed, args.warning, args.critical)
+        finish(
+            code,
+            f"{failed} failed job(s) kept in the queue",
+            f"failed={failed};{args.warning or ''};{args.critical or ''};0",
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as error:  # never crash with a traceback in Nagios
+        finish(UNKNOWN, f"plugin error: {error}")

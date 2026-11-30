@@ -1,0 +1,26 @@
+<%- |
+  Array[String] $allowed_hosts,
+  String        $plugin_dir,
+  String        $data_dir,
+  String        $lastrunfile,
+  String        $bucket_url,
+| -%>
+# Managed by Puppet (voxmend::nrpe). Local changes are overwritten.
+pid_file=/run/nagios/nrpe.pid
+server_port=5666
+nrpe_user=nagios
+nrpe_group=nagios
+allowed_hosts=<%= $allowed_hosts.join(',') %>
+dont_blame_nrpe=0
+allow_bash_command_substitution=0
+debug=0
+command_timeout=60
+connection_timeout=300
+
+# Checks Nagios can ask for (see infra/nagios/objects/voxmend.cfg).
+command[check_load]=/usr/lib/nagios/plugins/check_load -r -w 4,3,2 -c 8,6,4
+# The filesystem holding the workspace (the workspace itself is private).
+command[check_workspace_disk]=/usr/lib/nagios/plugins/check_disk -w 20% -c 10% -p <%= $data_dir %>
+command[check_media_tools]=<%= $plugin_dir %>/check_media_tools
+command[check_puppet_run]=<%= $plugin_dir %>/check_puppet_run --file <%= $lastrunfile %> --warning 900 --critical 3600
+command[check_object_storage]=<%= $plugin_dir %>/check_object_storage <%= $bucket_url %>

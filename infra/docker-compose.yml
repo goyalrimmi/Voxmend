@@ -1,0 +1,114 @@
+# Voxmend operations stack: Nagios monitoring + Puppet configuration management.
+#
+#   cp infra/.env.example infra/.env        # optional, to change ports/credentials
+#   docker compose -f infra/docker-compose.yml up -d --build
+#   infra/scripts/smoke-test.sh             # verify everything end to end
+#
+# The app itself (API, worker, frontend, Redis) runs on the host with
+# `pnpm dev`, and Postgres + floci run from apps/backend/docker-compose.yml.
+# This stack monitors and configures them; it does not replace them.
+
+name: voxmend-ops
+
+services:
+  # Puppet Server: compiles the catalog in puppet/code for every agent.
+  puppetserver:
+    image: ${PUPPETSERVER_IMAGE:-voxpupuli/puppetserver:latest}
+    container_name: voxmend-puppetserver
+    hostname: puppet
+    restart: unless-stopped
+    environment:
+      # Local setup: no PuppetDB, and agents' certificates are signed
+      # automatically. Turn AUTOSIGN off for anything shared.
+      USE_PUPPETDB: "false"
+      PUPPET_STORECONFIGS: "false"
+      AUTOSIGN: "true"
+      # Pick up edits to puppet/code on the next agent run (the image
+      # caches environments forever by default).
+      PUPPETSERVER_ENVIRONMENT_TIMEOUT: "0"
+      DNS_ALT_NAMES: puppet,puppetserver,voxmend-puppetserver,localhost
+      PUPPETSERVER_JAVA_ARGS: ${PUPPETSERVER_JAVA_ARGS:--Xms512m -Xmx512m}
+    ports:
+      - "${PUPPETSERVER_PORT:-8141}:8140"
+    volumes:
+      - ./puppet/code:/etc/puppetlabs/code:ro
+      - puppetserver_ssl:/etc/puppetlabs/puppet/ssl
+      - puppetserver_ca:/etc/puppetlabs/puppetserver/ca
+    networks:
+      - ops
+
+  # A Voxmend worker node managed by Puppet. Puppet installs the media
+  # toolchain, writes the app config, provisions the S3 bucket (floci
+  # locally) and sets up NRPE so Nagios can check the node.
+  voxmend-node:
+    build: ./puppet/agent
+    image: voxmend-ops/puppet-agent:local
+    container_name: voxmend-node
+    hostname: voxmend-node
+    restart: unless-stopped
+    init: true
+    depends_on:
+      puppetserver:
+        condition: service_healthy
+    environment:
+      PUPPET_SERVER: puppet
+      PUPPET_CERTNAME: voxmend-node
+      PUPPET_RUN_INTERVAL: ${PUPPET_RUN_INTERVAL:-300}
+    extra_hosts:
+      # Lets the node reach floci (and other host services) on the host.
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${NRPE_PORT:-5667}:5666"
+    volumes:
+      - voxmend_node_puppet:/var/lib/puppet
+    networks:
+      - ops
+
+  # Nagios Core. It uses the host network so it can reach the app's dev
+  # servers, which only listen on localhost (Vite, Redis).
+  nagios:
+    image: ${NAGIOS_IMAGE:-manios/nagios:latest}
+    container_name: voxmend-nagios
+    restart: unless-stopped
+    network_mode: host
+    entrypoint: ["/bin/sh", "/opt/voxmend/entrypoint.sh"]
+    environment:
+      NAGIOS_HTTP_PORT: ${NAGIOS_HTTP_PORT:-8090}
+      NAGIOSADMIN_USER: ${NAGIOSADMIN_USER:-nagiosadmin}
+      NAGIOSADMIN_PASS: ${NAGIOSADMIN_PASS:-nagios}
+      TZ: ${TZ:-UTC}
+      VOXMEND_API_HOST: ${VOXMEND_API_HOST:-localhost}
+      VOXMEND_API_PORT: ${VOXMEND_API_PORT:-5000}
+      VOXMEND_WEB_HOST: ${VOXMEND_WEB_HOST:-localhost}
+      VOXMEND_WEB_PORT: ${VOXMEND_WEB_PORT:-5173}
+      POSTGRES_HOST: ${POSTGRES_HOST:-localhost}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DB: ${POSTGRES_DB:-voxmend}
+      POSTGRES_USER: ${POSTGRES_USER:-voxmend}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-voxmend_dev_password}
+      REDIS_HOST: ${REDIS_HOST:-localhost}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      FLOCI_HOST: ${FLOCI_HOST:-localhost}
+      FLOCI_PORT: ${FLOCI_PORT:-4566}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-voxmend-videos}
+      PUPPETSERVER_HOST: localhost
+      PUPPETSERVER_PORT: ${PUPPETSERVER_PORT:-8141}
+      NRPE_HOST: localhost
+      NRPE_PORT: ${NRPE_PORT:-5667}
+    volumes:
+      - ./nagios/entrypoint.sh:/opt/voxmend/entrypoint.sh:ro
+      - ./nagios/objects:/opt/nagios/etc/voxmend:ro
+      - ./nagios/plugins:/opt/Custom-Nagios-Plugins:ro
+      - nagios_etc:/opt/nagios/etc
+      - nagios_var:/opt/nagios/var
+
+networks:
+  ops:
+    name: voxmend-ops
+
+volumes:
+  puppetserver_ssl:
+  puppetserver_ca:
+  voxmend_node_puppet:
+  nagios_etc:
+  nagios_var:

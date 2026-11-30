@@ -1,0 +1,33 @@
+---
+# Settings for Voxmend worker nodes. Override per node in
+# data/nodes/<certname>.yaml.
+
+# Object storage. Locally this is floci on the Docker host; for AWS, point
+# s3_endpoint at https://s3.<region>.amazonaws.com and use real credentials
+# (ideally from eyaml or a secrets backend, not plain YAML).
+voxmend::s3_endpoint: "http://host.docker.internal:4566"
+voxmend::s3_region: "us-east-1"
+voxmend::s3_bucket: "voxmend-videos"
+voxmend::s3_access_key_id: "test"
+voxmend::s3_secret_access_key: "test"
+
+# Browsers upload straight to the bucket, so it needs CORS for the web app.
+# Same rules as cors.json in the repository root.
+voxmend::cors_allowed_origins:
+  - "http://localhost:5173"
+
+voxmend::redis_url: "redis://host.docker.internal:6379"
+voxmend::whisper_model: "small"
+voxmend::remove_fillers: true
+
+# Who may query NRPE on the node. Nagios reaches it through Docker's port
+# publishing, so requests arrive from a Docker bridge gateway address.
+voxmend::nrpe_allowed_hosts:
+  - "127.0.0.1"
+  - "::1"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+  - "10.0.0.0/8"
+
+# Where this OS's Puppet agent writes its run summary (Debian/Ubuntu layout).
+voxmend::puppet_lastrunfile: "/var/cache/puppet/state/last_run_summary.yaml"

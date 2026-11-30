@@ -1,0 +1,12 @@
+<%- | Array[String] $origins | -%>
+<CORSConfiguration>
+  <CORSRule>
+<% $origins.each |$origin| { -%>
+    <AllowedOrigin><%= $origin %></AllowedOrigin>
+<% } -%>
+    <AllowedMethod>PUT</AllowedMethod>
+    <AllowedHeader>*</AllowedHeader>
+    <ExposeHeader>ETag</ExposeHeader>
+    <MaxAgeSeconds>3000</MaxAgeSeconds>
+  </CORSRule>
+</CORSConfiguration>
