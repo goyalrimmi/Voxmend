@@ -35,7 +35,7 @@ export type TranscriptWord = {
   end: number;
 };
 
-export type CutKind = "repetition" | "filler" | "fragment";
+export type CutKind = "repetition" | "filler" | "fragment" | "prolongation";
 
 export type VideoCut = {
   id: string;

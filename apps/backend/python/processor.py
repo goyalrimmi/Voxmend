@@ -1,4 +1,4 @@
-"""Transcribe a video, find stutters and filler words, and render a clean copy.
+"""Transcribe a video, find stutters, stretched sounds and filler words, and render a clean copy.
 
 Usage:
     processor.py <input_video> <output_video>
@@ -56,6 +56,17 @@ FILLER_WORDS = {
 INTENTIONAL_DOUBLES = {"had", "that"}
 INTENTIONAL_DOUBLE_MAX_GAP = 0.25
 
+# Real words that often start the next word ("a about", "in inside", "the
+# theater"). On their own they are not a cut-off attempt at that word.
+COMMON_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "do", "for",
+    "from", "go", "he", "her", "here", "him", "his", "i", "if", "in", "is",
+    "it", "its", "me", "my", "no", "not", "of", "on", "one", "or", "our",
+    "out", "over", "see", "she", "so", "some", "than", "the", "them", "then",
+    "there", "they", "this", "to", "up", "us", "was", "we", "what", "when",
+    "with", "you", "your",
+}
+
 # Different spellings Whisper picks for the same sound.
 HOMOPHONES = {
     "two": "to", "too": "to",
@@ -86,6 +97,24 @@ SILENCE_RATIO = 0.06
 
 # Each kept segment is faded in/out this long to avoid clicks at the joins.
 AUDIO_FADE = 0.012
+
+# Prolongations ("sssaw", "reeeally"): a sound held so long that the
+# spectrum barely changes. Spectral shape is compared between frames
+# PROLONG_LAG apart; a stretch that stays below PROLONG_MAX_CHANGE for
+# PROLONG_MIN_LENGTH is held too long. Silence is just as steady, so frames
+# must be PROLONG_MIN_LOUDNESS dB above the recording's noise floor.
+PROLONG_HOP = 160  # 10 ms at 16 kHz
+PROLONG_WINDOW = 400  # 25 ms
+PROLONG_BANDS = np.geomspace(100, 7600, 25)
+PROLONG_SMOOTH = 5  # frames
+PROLONG_LAG = 10  # frames (100 ms)
+PROLONG_MAX_CHANGE = 0.40
+PROLONG_MIN_LOUDNESS = 10.0
+PROLONG_MIN_LENGTH = 0.45
+PROLONG_MAX_GAP = 3  # frames of change tolerated inside a held sound
+# How much of the held sound to keep at each end so the word still sounds
+# natural, just not stretched.
+PROLONG_KEEP = 0.15
 
 
 def report(event, **data):
@@ -213,8 +242,10 @@ def normalize_word(text):
     return HOMOPHONES.get(word, word)
 
 
-def is_fragment_of(raw, fragment, following):
-    """True for a cut-off start of the next word: "b-" / "buh" before "but"."""
+def is_fragment_of(raw, fragment, following, repeated=False):
+    """True for a cut-off start of the next word: "b-" / "buh" / "wa" before
+    "but" / "wanna". `repeated` is set when the fragment was said more than
+    once ("wa wa wanna"), which is a stutter even if it is a real word."""
     if not fragment or not following or fragment == following:
         return False
 
@@ -222,9 +253,23 @@ def is_fragment_of(raw, fragment, following):
     if raw.rstrip(",.").endswith("-"):
         return following.startswith(fragment[:2]) or following[0] == fragment[0]
 
+    if len(following) <= 2:
+        return False
+
     # Spoken fragments: consonants, optionally followed by "uh"/"h" ("buh", "th").
     match = re.fullmatch(r"([bcdfgjklmnpqrstvwxyz]{1,3})(uh|h)?", fragment)
-    return bool(match) and following.startswith(match.group(1)) and len(following) > 2
+    if match and following.startswith(match.group(1)):
+        return True
+
+    # A short start of the next word ("wa wanna", "ca can"). Common words are
+    # skipped unless repeated: "a about" or "in inside" are normal speech.
+    if len(fragment) > 4 or len(fragment) >= len(following):
+        return False
+
+    if fragment in COMMON_WORDS and not repeated:
+        return False
+
+    return following.startswith(fragment)
 
 
 def detect_disfluencies(words):
@@ -260,6 +305,26 @@ def detect_disfluencies(words):
             i += 1
             continue
 
+        # Part-word repetition: "wa wa wanna", "ca ca can". Every copy of
+        # the fragment is a stutter, so the whole run is one cut.
+        last = i
+        while (
+            last + 1 < len(words)
+            and tokens[last + 1] == token
+            and words[last + 1]["start"] - words[last]["end"] <= MAX_REPEAT_GAP
+        ):
+            last += 1
+
+        if (
+            last > i
+            and last + 1 < len(words)
+            and words[last + 1]["start"] - words[last]["end"] <= MAX_REPEAT_GAP
+            and is_fragment_of(words[last]["text"], token, tokens[last + 1], repeated=True)
+        ):
+            add(i, last, "fragment")
+            i = last + 1
+            continue
+
         # Repeated word or phrase: the first copy is the stutter. Check the
         # longest phrase first so "we need to, we need to" is one cut.
         repeat = 0
@@ -289,6 +354,120 @@ def detect_disfluencies(words):
             continue
 
         i += 1
+
+    return candidates
+
+
+def spectral_features(audio):
+    """Per 10 ms frame: spectral change over PROLONG_LAG and loudness (dB)."""
+    count = (len(audio) - PROLONG_WINDOW) // PROLONG_HOP
+    if count <= PROLONG_LAG:
+        return np.array([]), np.array([])
+
+    window = np.hanning(PROLONG_WINDOW).astype(np.float32)
+    freqs = np.fft.rfftfreq(512, 1 / SAMPLE_RATE)
+    masks = [
+        (freqs >= lo) & (freqs < hi)
+        for lo, hi in zip(PROLONG_BANDS[:-1], PROLONG_BANDS[1:])
+    ]
+    offsets = np.arange(PROLONG_WINDOW)[None, :]
+    bands = np.empty((count, len(masks)), dtype=np.float32)
+
+    # In chunks, so long recordings don't need one huge FFT matrix.
+    for lo in range(0, count, 4096):
+        hi = min(count, lo + 4096)
+        index = offsets + PROLONG_HOP * np.arange(lo, hi)[:, None]
+        power = np.abs(np.fft.rfft(audio[index] * window, n=512)) ** 2
+        bands[lo:hi] = np.stack([power[:, m].sum(axis=1) for m in masks], axis=1)
+
+    loudness = 10 * np.log10(bands.sum(axis=1) + 1e-10)
+
+    kernel = np.ones(PROLONG_SMOOTH) / PROLONG_SMOOTH
+    smooth = np.stack(
+        [np.convolve(bands[:, b], kernel, "same") for b in range(bands.shape[1])],
+        axis=1,
+    )
+    shape = np.log10(smooth + 1e-10)
+    shape -= shape.mean(axis=1, keepdims=True)
+
+    change = np.full(count, np.inf)
+    change[PROLONG_LAG:] = np.sqrt(
+        ((shape[PROLONG_LAG:] - shape[:-PROLONG_LAG]) ** 2).mean(axis=1)
+    )
+
+    return change, loudness
+
+
+def held_sounds(audio):
+    """(start, end) seconds of every sound held for PROLONG_MIN_LENGTH+."""
+    change, loudness = spectral_features(audio)
+    if len(change) == 0:
+        return []
+
+    floor = np.percentile(loudness, 5)
+    steady = (change < PROLONG_MAX_CHANGE) & (loudness > floor + PROLONG_MIN_LOUDNESS)
+    frame = PROLONG_HOP / SAMPLE_RATE
+    spans = []
+    first = last = None
+
+    for index in np.flatnonzero(steady):
+        if last is not None and index - last > PROLONG_MAX_GAP + 1:
+            spans.append((first, last))
+            first = None
+        if first is None:
+            first = index
+        last = index
+
+    if first is not None:
+        spans.append((first, last))
+
+    held = []
+    for first, last in spans:
+        # A frame compares itself with the one PROLONG_LAG earlier, so the
+        # steady sound began PROLONG_LAG frames before the first match.
+        start = (first - PROLONG_LAG) * frame
+        end = (last + 1) * frame
+        if end - start >= PROLONG_MIN_LENGTH:
+            held.append((max(0.0, start), end))
+
+    return held
+
+
+def detect_prolongations(audio, words, cuts):
+    """Candidates that shorten held sounds inside words.
+
+    The middle of the held sound is removed; PROLONG_KEEP is kept at each
+    end. Sounds inside words that are already being cut are skipped.
+    """
+    candidates = []
+
+    for start, end in held_sounds(audio):
+        # The word the held sound belongs to: the one it overlaps the most.
+        best, overlap = None, 0.0
+        for index, word in enumerate(words):
+            shared = min(end, word["end"]) - max(start, word["start"])
+            if shared > overlap:
+                best, overlap = index, shared
+
+        if best is None or overlap < 0.2:
+            continue
+
+        remove_start = start + PROLONG_KEEP
+        remove_end = end - PROLONG_KEEP
+
+        if any(c["start"] < remove_end and remove_start < c["end"] for c in cuts):
+            continue
+
+        candidates.append({
+            "kind": "prolongation",
+            "first_word": best,
+            "last_word": best,
+            "text": words[best]["text"],
+            "remove_start": round(remove_start, 3),
+            "remove_end": round(remove_end, 3),
+            "keep_start": round(remove_end, 3),
+            "exact": True,
+        })
 
     return candidates
 
@@ -375,8 +554,12 @@ def align_cuts(candidates, audio):
         if not (0 <= remove_start < keep_start <= duration):
             continue
 
-        start = snap_to_onset(onsets, energy, remove_start, 0.0, keep_start)
-        end = snap_to_onset(onsets, energy, keep_start, start + 0.08, duration)
+        if candidate.get("exact"):
+            # Cut inside a held sound: there is no onset to snap to.
+            start, end = remove_start, keep_start
+        else:
+            start = snap_to_onset(onsets, energy, remove_start, 0.0, keep_start)
+            end = snap_to_onset(onsets, energy, keep_start, start + 0.08, duration)
 
         if end - start < 0.05:
             continue
@@ -568,6 +751,10 @@ def analyze(video_path, audio, duration):
     words = transcribe(audio, duration)
     candidates = detect_disfluencies(words)
     cuts = align_cuts(candidates, audio)
+
+    prolongations = detect_prolongations(audio, words, cuts)
+    candidates += prolongations
+    cuts = sorted(cuts + align_cuts(prolongations, audio), key=lambda c: c["start"])
 
     report(
         "repetition_detection_complete",

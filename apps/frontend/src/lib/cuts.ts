@@ -4,9 +4,10 @@ export const CUT_KIND_LABELS: Record<CutKind, string> = {
     repetition: "Repetition",
     filler: "Filler word",
     fragment: "Partial word",
+    prolongation: "Stretched sound",
 };
 
-export const CUT_KIND_ORDER: CutKind[] = ["repetition", "filler", "fragment"];
+export const CUT_KIND_ORDER: CutKind[] = ["repetition", "filler", "fragment", "prolongation"];
 
 export type Interval = { start: number; end: number };
 

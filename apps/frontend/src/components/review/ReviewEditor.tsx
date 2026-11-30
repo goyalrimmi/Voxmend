@@ -324,7 +324,10 @@ export function ReviewEditor({
                                                 className={cn(
                                                     "rounded-[2px] px-1 py-0.5 transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
                                                     selected.has(piece.cut.id)
-                                                        ? "bg-mark text-mark-foreground line-through decoration-destructive decoration-2 hover:brightness-95"
+                                                        ? piece.cut.kind === "prolongation"
+                                                            ? // The word stays, only the held sound is shortened.
+                                                              "bg-mark text-mark-foreground hover:brightness-95"
+                                                            : "bg-mark text-mark-foreground line-through decoration-destructive decoration-2 hover:brightness-95"
                                                         : "underline decoration-muted-foreground/60 decoration-dashed underline-offset-4 hover:bg-muted"
                                                 )}
                                             >

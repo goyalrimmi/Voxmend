@@ -6,7 +6,7 @@ export type TranscriptWord = {
     end: number;
 };
 
-export const CUT_KINDS = ["repetition", "filler", "fragment"] as const;
+export const CUT_KINDS = ["repetition", "filler", "fragment", "prolongation"] as const;
 
 export type CutKind = (typeof CUT_KINDS)[number];
 
