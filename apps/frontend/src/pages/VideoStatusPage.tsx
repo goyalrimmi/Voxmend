@@ -4,25 +4,37 @@ import {
     ArrowLeft,
     Check,
     CircleAlert,
+    ExternalLink,
+    FileVideo2,
     LoaderCircle,
-    WifiOff,
+    Sparkles,
+    Upload,
     X,
 } from "lucide-react";
 import { getVideo, getVideoPlaybackUrl, type Video } from "@/api/video.api";
 import { useVideoSocket } from "@/hooks/useVideoSocket";
 import {
     PIPELINE_STEPS,
-    STATUS_STYLES,
     STEP_LABELS,
     applyProgress,
     eventToUpdate,
     formatSize,
+    isInProgress,
     pipelineStepFor,
     snapshotToUpdate,
     stepLabel,
     type VideoProgressEvent,
     type VideoSnapshot,
 } from "@/lib/video-progress";
+import { formatDateTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { buttonVariants } from "@/components/ui/button-variants";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Alert } from "@/components/ui/alert";
+import { StatusBadge } from "@/components/video/StatusBadge";
+import { ProgressBar } from "@/components/video/ProgressBar";
+import { LiveIndicator } from "@/components/video/LiveIndicator";
 
 export default function VideoStatusPage() {
     const { id: videoId = "" } = useParams();
@@ -141,240 +153,299 @@ export default function VideoStatusPage() {
     }, [needsPlaybackUrl, videoId]);
 
     return (
-        <div className="min-h-screen bg-slate-50 px-4 py-6 text-slate-900 sm:p-8">
-            <div className="mx-auto max-w-3xl">
-                <div className="mb-6 flex items-center justify-between gap-4">
-                    <Link
-                        to="/dashboard"
-                        className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-slate-900"
-                    >
-                        <ArrowLeft className="h-4 w-4" />
-                        Back to dashboard
-                    </Link>
+        <>
+            <div className="mb-6 flex items-center justify-between gap-4">
+                <Link
+                    to="/dashboard"
+                    className="inline-flex items-center gap-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+                >
+                    <ArrowLeft className="size-4" />
+                    Back to dashboard
+                </Link>
+                <LiveIndicator state={connectionState} />
+            </div>
 
-                    <ConnectionBadge state={connectionState} />
-                </div>
+            {notFound ? (
+                <Notice
+                    title="Video not found"
+                    body="This video doesn't exist or doesn't belong to your account."
+                />
+            ) : loadError && !video ? (
+                <Notice title="Something went wrong" body={loadError} />
+            ) : !video ? (
+                <LoadingState />
+            ) : (
+                <StatusView video={video} />
+            )}
+        </>
+    );
+}
 
-                {notFound ? (
-                    <Notice
-                        title="Video not found"
-                        body="This video doesn't exist or doesn't belong to your account."
-                    />
-                ) : loadError && !video ? (
-                    <Notice title="Something went wrong" body={loadError} />
-                ) : !video ? (
-                    <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 shadow-sm">
-                        <LoaderCircle className="mx-auto mb-3 h-6 w-6 animate-spin text-indigo-600" />
-                        Loading video status...
+function StatusView({ video }: { video: Video }) {
+    const failed = video.status === "FAILED";
+    const completed = video.status === "COMPLETED";
+    const active = isInProgress(video.status);
+
+    return (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+            <div className="min-w-0 space-y-6">
+                <Card className="p-5 sm:p-6">
+                    <div className="flex items-start gap-4">
+                        <span className="hidden size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary sm:flex">
+                            <FileVideo2 className="size-6" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                                <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight sm:text-2xl">
+                                    {video.fileName}
+                                </h1>
+                                <StatusBadge status={video.status} />
+                            </div>
+                            <p className="mt-1 text-sm text-muted-foreground">
+                                {formatSize(video.size)} · Uploaded {formatDateTime(video.createdAt)}
+                            </p>
+                        </div>
                     </div>
-                ) : (
-                    <StatusCard video={video} />
+
+                    {!completed && (
+                        <div className="mt-8" aria-live="polite">
+                            <div className="mb-3 flex items-end justify-between gap-4">
+                                <div className="min-w-0">
+                                    <p className="font-medium">{stepLabel(video)}</p>
+                                    {video.message && video.message !== stepLabel(video) && (
+                                        <p className="mt-0.5 truncate text-sm text-muted-foreground">
+                                            {video.message}
+                                        </p>
+                                    )}
+                                </div>
+                                <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                                    {video.processingProgress}%
+                                </span>
+                            </div>
+                            <ProgressBar
+                                value={video.processingProgress}
+                                status={video.status}
+                                size="lg"
+                                label="Processing progress"
+                            />
+                            {active && (
+                                <p className="mt-3 text-xs text-muted-foreground">
+                                    Updates arrive live. You can leave this page; processing
+                                    continues in the background.
+                                </p>
+                            )}
+                        </div>
+                    )}
+
+                    {failed && (
+                        <Alert variant="error" className="mt-6">
+                            <p className="font-medium">Processing failed</p>
+                            <p className="mt-0.5 opacity-90">
+                                {video.message ?? "Video processing failed after all retry attempts."}{" "}
+                                Please try uploading the video again.
+                            </p>
+                        </Alert>
+                    )}
+
+                    {completed && <CompletedSection video={video} />}
+                </Card>
+
+                {(completed || failed) && (
+                    <div className="flex flex-wrap gap-2">
+                        <Link to="/upload" className={buttonVariants({ size: "xl" })}>
+                            <Upload />
+                            Upload another video
+                        </Link>
+                        <Link
+                            to="/dashboard"
+                            className={buttonVariants({ variant: "outline", size: "xl" })}
+                        >
+                            Go to dashboard
+                        </Link>
+                    </div>
                 )}
             </div>
+
+            <Card className="h-fit">
+                <CardHeader className="pb-2">
+                    <CardTitle>Pipeline</CardTitle>
+                </CardHeader>
+                <CardContent>
+                    <StepTimeline video={video} />
+                </CardContent>
+            </Card>
         </div>
     );
 }
 
-function StatusCard({ video }: { video: Video }) {
-    const failed = video.status === "FAILED";
-    const completed = video.status === "COMPLETED";
-    const currentStep = pipelineStepFor(video);
-    const currentIndex = PIPELINE_STEPS.indexOf(currentStep);
-
+function CompletedSection({ video }: { video: Video }) {
     return (
-        <article className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-            <header className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-                <div className="min-w-0">
-                    <p className="text-sm font-medium text-indigo-600">
-                        Processing status
-                    </p>
-                    <h1 className="mt-1 break-all text-2xl font-bold">
-                        {video.fileName}
-                    </h1>
-                    <p className="mt-1 text-xs text-slate-500">
-                        {formatSize(video.size)} ·{" "}
-                        {new Date(video.createdAt).toLocaleString()}
-                    </p>
-                </div>
-
-                <span
-                    className={`w-fit shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${STATUS_STYLES[video.status]}`}
-                >
-                    {video.status}
-                </span>
-            </header>
-
-            <section className="mt-8" aria-live="polite">
-                <div className="mb-2 flex items-end justify-between gap-4">
-                    <div className="min-w-0">
-                        <p className="font-semibold">{stepLabel(video)}</p>
-                        {video.message && !completed && (
-                            <p className="mt-0.5 truncate text-sm text-slate-500">
-                                {video.message}
-                            </p>
-                        )}
-                    </div>
-                    <span className="text-3xl font-bold tabular-nums">
-                        {video.processingProgress}%
+        <section className="mt-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                    <span className="flex size-8 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                        <Sparkles className="size-4" />
                     </span>
-                </div>
-
-                <div
-                    className="h-3 overflow-hidden rounded-full bg-slate-100"
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={video.processingProgress}
-                >
-                    <div
-                        className={`h-full rounded-full transition-all duration-500 ease-out ${
-                            failed
-                                ? "bg-red-500"
-                                : completed
-                                  ? "bg-green-500"
-                                  : "bg-indigo-600"
-                        }`}
-                        style={{ width: `${video.processingProgress}%` }}
-                    />
-                </div>
-            </section>
-
-            <ol className="mt-8 space-y-3">
-                {PIPELINE_STEPS.map((step, index) => {
-                    const state =
-                        completed || index < currentIndex
-                            ? "complete"
-                            : index === currentIndex
-                              ? failed
-                                  ? "failed"
-                                  : "active"
-                              : "upcoming";
-
-                    return (
-                        <li key={step} className="flex items-center gap-3">
-                            <StepIcon state={state} />
-                            <span
-                                className={
-                                    state === "upcoming"
-                                        ? "text-sm text-slate-400"
-                                        : state === "failed"
-                                          ? "text-sm font-medium text-red-700"
-                                          : state === "active"
-                                            ? "text-sm font-semibold text-slate-900"
-                                            : "text-sm text-slate-600"
-                                }
-                            >
-                                {STEP_LABELS[step]}
-                            </span>
-                        </li>
-                    );
-                })}
-            </ol>
-
-            {failed && (
-                <div className="mt-8 flex gap-3 rounded-xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
-                    <CircleAlert className="h-5 w-5 shrink-0" />
-                    <p>
-                        {video.message ??
-                            "Video processing failed after all retry attempts."}{" "}
-                        Please try uploading the video again.
-                    </p>
-                </div>
-            )}
-
-            {completed && (
-                <section className="mt-8">
-                    <h2 className="text-lg font-semibold">Done!</h2>
-                    <p className="mt-1 text-sm text-slate-500">
-                        {typeof video.stuttersRemoved === "number"
-                            ? `${video.stuttersRemoved} stutter${
-                                  video.stuttersRemoved === 1 ? "" : "s"
-                              } removed. `
-                            : ""}
-                        Here's your processed video.
-                    </p>
-
-                    {video.playbackUrl ? (
-                        <video
-                            key={video.playbackUrl}
-                            src={video.playbackUrl}
-                            controls
-                            className="mt-4 w-full rounded-xl bg-black"
-                        />
-                    ) : (
-                        <p className="mt-4 text-sm text-slate-500">
-                            Preparing processed video...
+                    <div>
+                        <h2 className="font-semibold">Done! Your video is ready</h2>
+                        <p className="text-sm text-muted-foreground">
+                            {typeof video.stuttersRemoved === "number"
+                                ? video.stuttersRemoved === 0
+                                    ? "No stutters were found. Your video was already clean."
+                                    : `${video.stuttersRemoved} stutter${video.stuttersRemoved === 1 ? "" : "s"} removed.`
+                                : "Here's your processed video."}
                         </p>
-                    )}
-                </section>
+                    </div>
+                </div>
+                {video.playbackUrl && (
+                    <a
+                        href={video.playbackUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={buttonVariants({ variant: "outline" })}
+                    >
+                        <ExternalLink />
+                        Open in new tab
+                    </a>
+                )}
+            </div>
+
+            {video.playbackUrl ? (
+                <video
+                    key={video.playbackUrl}
+                    src={video.playbackUrl}
+                    controls
+                    playsInline
+                    className="mt-5 aspect-video w-full rounded-xl bg-black object-contain"
+                />
+            ) : (
+                <div className="mt-5 flex aspect-video w-full items-center justify-center rounded-xl bg-muted text-sm text-muted-foreground">
+                    <LoaderCircle className="mr-2 size-4 animate-spin" />
+                    Preparing processed video...
+                </div>
             )}
-        </article>
+        </section>
     );
 }
 
 type StepState = "complete" | "active" | "failed" | "upcoming";
 
+function StepTimeline({ video }: { video: Video }) {
+    const failed = video.status === "FAILED";
+    const completed = video.status === "COMPLETED";
+    const currentIndex = PIPELINE_STEPS.indexOf(pipelineStepFor(video));
+
+    return (
+        <ol className="relative">
+            {PIPELINE_STEPS.map((step, index) => {
+                const state: StepState =
+                    completed || index < currentIndex
+                        ? "complete"
+                        : index === currentIndex
+                          ? failed
+                              ? "failed"
+                              : "active"
+                          : "upcoming";
+                const last = index === PIPELINE_STEPS.length - 1;
+
+                return (
+                    <li key={step} className="relative flex gap-3 pb-5 last:pb-0">
+                        {!last && (
+                            <span
+                                aria-hidden="true"
+                                className={cn(
+                                    "absolute top-7 bottom-1 left-3 w-px -translate-x-1/2",
+                                    state === "complete" ? "bg-emerald-500/50" : "bg-border"
+                                )}
+                            />
+                        )}
+                        <StepIcon state={state} />
+                        <div className="min-w-0 pt-0.5">
+                            <p
+                                className={cn(
+                                    "text-sm",
+                                    state === "upcoming" && "text-muted-foreground",
+                                    state === "active" && "font-semibold",
+                                    state === "failed" && "font-medium text-destructive",
+                                    state === "complete" && "text-foreground/80"
+                                )}
+                            >
+                                {STEP_LABELS[step]}
+                            </p>
+                            {state === "active" && video.message && video.message !== STEP_LABELS[step] && (
+                                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                                    {video.message}
+                                </p>
+                            )}
+                        </div>
+                    </li>
+                );
+            })}
+        </ol>
+    );
+}
+
 function StepIcon({ state }: { state: StepState }) {
     const base =
-        "flex h-6 w-6 shrink-0 items-center justify-center rounded-full";
+        "relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full";
 
     switch (state) {
         case "complete":
             return (
-                <span className={`${base} bg-green-500 text-white`}>
-                    <Check className="h-3.5 w-3.5" />
+                <span className={cn(base, "bg-emerald-500 text-white")}>
+                    <Check className="size-3.5" strokeWidth={3} />
                 </span>
             );
         case "active":
             return (
-                <span className={`${base} bg-indigo-100 text-indigo-600`}>
-                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                <span className={cn(base, "bg-primary/15 text-primary ring-4 ring-primary/10")}>
+                    <LoaderCircle className="size-3.5 animate-spin" />
                 </span>
             );
         case "failed":
             return (
-                <span className={`${base} bg-red-500 text-white`}>
-                    <X className="h-3.5 w-3.5" />
+                <span className={cn(base, "bg-destructive text-white")}>
+                    <X className="size-3.5" strokeWidth={3} />
                 </span>
             );
         default:
-            return <span className={`${base} border-2 border-slate-200`} />;
+            return <span className={cn(base, "border-2 bg-card")} />;
     }
 }
 
-function ConnectionBadge({
-    state,
-}: {
-    state: ReturnType<typeof useVideoSocket>["connectionState"];
-}) {
-    if (state === "connected") {
-        return (
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-green-700">
-                <span className="h-2 w-2 rounded-full bg-green-500" />
-                Live
-            </span>
-        );
-    }
-
+function LoadingState() {
     return (
-        <span className="inline-flex items-center gap-2 text-xs font-medium text-amber-700">
-            <WifiOff className="h-3.5 w-3.5" />
-            {state === "connecting" ? "Connecting..." : "Reconnecting..."}
-        </span>
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+            <Card className="space-y-6 p-6">
+                <div className="flex gap-4">
+                    <Skeleton className="size-12 rounded-xl" />
+                    <div className="flex-1 space-y-2">
+                        <Skeleton className="h-6 w-1/2" />
+                        <Skeleton className="h-4 w-1/3" />
+                    </div>
+                </div>
+                <Skeleton className="h-3 w-full rounded-full" />
+            </Card>
+            <Card className="space-y-4 p-6">
+                {Array.from({ length: 5 }, (_, index) => (
+                    <Skeleton key={index} className="h-5 w-full" />
+                ))}
+            </Card>
+        </div>
     );
 }
 
 function Notice({ title, body }: { title: string; body: string }) {
     return (
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-sm">
-            <h1 className="font-semibold">{title}</h1>
-            <p className="mt-2 text-sm text-slate-500">{body}</p>
-            <Link
-                to="/dashboard"
-                className="mt-5 inline-block rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700"
-            >
+        <Card className="flex flex-col items-center px-6 py-16 text-center">
+            <span className="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
+                <CircleAlert className="size-6" />
+            </span>
+            <h1 className="mt-4 font-semibold">{title}</h1>
+            <p className="mt-1 max-w-sm text-sm text-muted-foreground">{body}</p>
+            <Link to="/dashboard" className={cn(buttonVariants({ size: "xl" }), "mt-6")}>
                 Go to dashboard
             </Link>
-        </div>
+        </Card>
     );
 }

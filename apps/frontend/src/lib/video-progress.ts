@@ -201,8 +201,20 @@ export function formatSize(bytes: number): string {
 }
 
 export const STATUS_STYLES: Record<VideoStatus, string> = {
-    PENDING: "bg-amber-50 text-amber-700",
-    PROCESSING: "bg-blue-50 text-blue-700",
-    COMPLETED: "bg-green-50 text-green-700",
-    FAILED: "bg-red-50 text-red-700",
+    PENDING:
+        "bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300",
+    PROCESSING: "bg-primary/10 text-primary ring-primary/25",
+    COMPLETED:
+        "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300",
+    FAILED: "bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300",
 };
+
+export const STATUS_LABELS: Record<VideoStatus, string> = {
+    PENDING: "Queued",
+    PROCESSING: "Processing",
+    COMPLETED: "Completed",
+    FAILED: "Failed",
+};
+
+export const isInProgress = (status: VideoStatus) =>
+    status === "PENDING" || status === "PROCESSING";

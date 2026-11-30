@@ -1,30 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
-    getVideos,
-    getVideoPlaybackUrl,
-    type Video,
-} from "../api/video.api";
+    ChevronRight,
+    CircleAlert,
+    CircleCheck,
+    Film,
+    FileVideo2,
+    LoaderCircle,
+    RefreshCw,
+    Search,
+    Upload,
+    type LucideIcon,
+} from "lucide-react";
+import { useAuth } from "@/hooks/useAuth";
+import { getVideos, type Video, type VideoStatus } from "@/api/video.api";
 import { useVideoSocket } from "@/hooks/useVideoSocket";
 import {
-    STATUS_STYLES,
     applyProgress,
     eventToUpdate,
     formatSize,
+    isInProgress,
     stepLabel,
 } from "@/lib/video-progress";
+import { formatRelativeTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Alert } from "@/components/ui/alert";
+import { StatusBadge } from "@/components/video/StatusBadge";
+import { ProgressBar } from "@/components/video/ProgressBar";
+import { LiveIndicator } from "@/components/video/LiveIndicator";
+
+type Filter = "all" | "active" | "completed" | "failed";
+
+const filterMatches: Record<Filter, (status: VideoStatus) => boolean> = {
+    all: () => true,
+    active: isInProgress,
+    completed: (status) => status === "COMPLETED",
+    failed: (status) => status === "FAILED",
+};
 
 export default function DashboardPage() {
-    const { user, logout } = useAuth();
-    const navigate = useNavigate();
+    const { user } = useAuth();
 
     const [videos, setVideos] = useState<Video[]>([]);
     const [loading, setLoading] = useState(true);
+    const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState("");
-    const [playbackUrls, setPlaybackUrls] = useState<Record<string, string>>({});
+    const [filter, setFilter] = useState<Filter>("all");
+    const [query, setQuery] = useState("");
 
-    const playbackRequestedRef = useRef<Set<string>>(new Set());
     const knownVideoIdsRef = useRef<Set<string>>(new Set());
     const initialLoadDoneRef = useRef(false);
     const hasConnectedRef = useRef(false);
@@ -63,6 +92,7 @@ export default function DashboardPage() {
     const handleLoadDone = useCallback(() => {
         initialLoadDoneRef.current = true;
         setLoading(false);
+        setRefreshing(false);
     }, []);
 
     const fetchVideos = useCallback(
@@ -105,296 +135,310 @@ export default function DashboardPage() {
             .finally(handleLoadDone);
     }, [applyVideos, handleLoadError, handleLoadDone]);
 
-    // COMPLETED events carry a playback URL. Videos that were already done
-    // when the page loaded get theirs from the REST endpoint.
-    useEffect(() => {
-        for (const video of videos) {
-            if (
-                video.status !== "COMPLETED" ||
-                video.playbackUrl ||
-                playbackRequestedRef.current.has(video.id)
-            ) {
-                continue;
-            }
-
-            playbackRequestedRef.current.add(video.id);
-
-            getVideoPlaybackUrl(video.id)
-                .then((url) =>
-                    setPlaybackUrls((current) => ({ ...current, [video.id]: url }))
-                )
-                .catch((err) => {
-                    console.error("Could not get playback URL:", err);
-                    playbackRequestedRef.current.delete(video.id);
-                });
-        }
-    }, [videos]);
-
     const handleRefresh = () => {
+        setRefreshing(true);
         void fetchVideos();
     };
 
-    const handleLogout = () => {
-        logout();
-        navigate("/login");
-    };
+    const counts = useMemo(
+        () => ({
+            all: videos.length,
+            active: videos.filter((video) => isInProgress(video.status)).length,
+            completed: videos.filter((video) => video.status === "COMPLETED").length,
+            failed: videos.filter((video) => video.status === "FAILED").length,
+        }),
+        [videos]
+    );
 
-    const bannerError =
-        error ||
-        (connectionState === "reconnecting"
-            ? "Real-time connection lost. Reconnecting..."
-            : "");
+    const visibleVideos = useMemo(() => {
+        const needle = query.trim().toLowerCase();
 
-    const totalVideos = videos.length;
+        return videos.filter(
+            (video) =>
+                filterMatches[filter](video.status) &&
+                (!needle || video.fileName.toLowerCase().includes(needle))
+        );
+    }, [videos, filter, query]);
 
-    const processingVideos = videos.filter(
-        (video) =>
-            video.status === "PENDING" ||
-            video.status === "PROCESSING"
-    ).length;
-
-    const completedVideos = videos.filter(
-        (video) => video.status === "COMPLETED"
-    ).length;
-
-    const failedVideos = videos.filter(
-        (video) => video.status === "FAILED"
-    ).length;
+    const firstName = user?.name?.trim().split(/\s+/)[0];
 
     return (
-        <div className="min-h-screen bg-slate-50 text-slate-900 md:flex">
-            <aside className="flex w-full flex-col bg-slate-950 p-5 text-white md:min-h-screen md:w-64 md:shrink-0">
-                <div className="mb-8 flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500 text-xl font-bold">
-                        V
-                    </div>
-                    <div>
-                        <h1 className="text-xl font-bold">Voxmend</h1>
-                        <p className="text-xs text-slate-400">
-                            Video Processing Platform
-                        </p>
-                    </div>
-                </div>
+        <>
+            <PageHeader
+                eyebrow="Overview"
+                title={firstName ? `Welcome back, ${firstName}` : "Dashboard"}
+                description="Track your uploads as they move through the processing pipeline."
+                actions={
+                    <Link to="/upload" className={buttonVariants({ size: "xl" })}>
+                        <Upload />
+                        Upload video
+                    </Link>
+                }
+            />
 
-                <p className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">
-                    Workspace
-                </p>
-
-                <nav className="flex gap-2 md:flex-col">
-                    <a
-                        href="#overview"
-                        className="rounded-lg bg-indigo-500/20 px-4 py-3 text-sm text-indigo-300"
-                    >
-                        Overview
-                    </a>
-                    <a
-                        href="#videos"
-                        className="rounded-lg px-4 py-3 text-sm text-slate-300 hover:bg-slate-800"
-                    >
-                        Videos
-                    </a>
-                </nav>
-
-                <div className="mt-8 rounded-xl border border-slate-800 bg-slate-900 p-4 md:mt-auto">
-                    <p className="text-sm font-medium">
-                        Distributed processing
-                    </p>
-                    <p className="mt-1 text-xs leading-5 text-slate-400">
-                        Monitor your video processing pipeline.
-                    </p>
-                </div>
-
-                <button
-                    onClick={handleLogout}
-                    className="mt-4 rounded-lg px-4 py-3 text-left text-sm text-slate-300 hover:bg-slate-800 hover:text-white"
-                >
-                    Log out
-                </button>
-            </aside>
-
-            <main
-                id="overview"
-                className="min-w-0 flex-1 p-5 sm:p-8 lg:p-10"
+            <section
+                aria-label="Summary"
+                className="mb-8 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4"
             >
-                <header className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                    <div>
-                        <p className="text-sm font-medium text-indigo-600">
-                            Workspace overview
-                        </p>
-                        <h2 className="mt-1 text-3xl font-bold">
-                            Dashboard
-                        </h2>
-                        <p className="mt-2 text-sm text-slate-500">
-                            Welcome back, {user?.name ?? "User"}. Here's your pipeline.
-                        </p>
-                    </div>
+                <StatCard
+                    label="Total videos"
+                    value={counts.all}
+                    icon={Film}
+                    tone="text-primary bg-primary/10"
+                    loading={loading}
+                />
+                <StatCard
+                    label="In progress"
+                    value={counts.active}
+                    icon={LoaderCircle}
+                    tone="text-amber-600 bg-amber-500/10 dark:text-amber-300"
+                    loading={loading}
+                />
+                <StatCard
+                    label="Completed"
+                    value={counts.completed}
+                    icon={CircleCheck}
+                    tone="text-emerald-600 bg-emerald-500/10 dark:text-emerald-300"
+                    loading={loading}
+                />
+                <StatCard
+                    label="Failed"
+                    value={counts.failed}
+                    icon={CircleAlert}
+                    tone="text-red-600 bg-red-500/10 dark:text-red-300"
+                    loading={loading}
+                />
+            </section>
 
-                    <button
-                        onClick={() => navigate("/upload")}
-                        className="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700"
-                    >
-                        + Upload video
-                    </button>
-                </header>
-
-                <section className="mb-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                    {[
-                        { label: "Total Videos", value: totalVideos },
-                        { label: "Processing", value: processingVideos },
-                        { label: "Completed", value: completedVideos },
-                        { label: "Failed", value: failedVideos },
-                    ].map((stat) => (
-                        <article
-                            key={stat.label}
-                            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-                        >
-                            <p className="text-sm font-medium text-slate-500">
-                                {stat.label}
-                            </p>
-                            <p className="mt-4 text-3xl font-bold">
-                                {stat.value}
-                            </p>
-                        </article>
-                    ))}
-                </section>
-
-                <section
-                    id="videos"
-                    className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
-                >
-                    <div className="flex flex-col justify-between gap-3 border-b border-slate-100 p-5 sm:flex-row sm:items-center">
-                        <div>
-                            <h3 className="text-lg font-semibold">
+            <Card className="overflow-hidden">
+                <div className="flex flex-col gap-4 border-b p-4 sm:p-5">
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                            <h2 className="text-base font-semibold tracking-tight">
                                 Your videos
-                            </h3>
-                            <p className="mt-1 text-sm text-slate-500">
-                                Processing status updates in real time.
-                            </p>
+                            </h2>
+                            <LiveIndicator state={connectionState} />
                         </div>
-
-                        <button
+                        <Button
+                            variant="ghost"
+                            size="icon"
                             onClick={handleRefresh}
-                            className="w-fit rounded-lg border border-slate-200 px-4 py-2 text-sm hover:bg-slate-50"
+                            aria-label="Refresh"
+                            title="Refresh"
+                            disabled={refreshing}
                         >
-                            Refresh
-                        </button>
+                            <RefreshCw className={cn(refreshing && "animate-spin")} />
+                        </Button>
                     </div>
 
-                    {bannerError && (
-                        <p className="border-b border-red-100 bg-red-50 p-4 text-sm text-red-700">
-                            {bannerError}
-                        </p>
-                    )}
-
-                    {loading ? (
-                        <p className="p-8 text-center text-sm text-slate-500">
-                            Loading your videos...
-                        </p>
-                    ) : videos.length === 0 ? (
-                        <div className="p-10 text-center">
-                            <h3 className="font-semibold">
-                                No videos uploaded yet
-                            </h3>
-                            <p className="mt-2 text-sm text-slate-500">
-                                Upload a video to start processing.
-                            </p>
-                            <button
-                                onClick={() => navigate("/upload")}
-                                className="mt-5 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700"
-                            >
-                                Select a video
-                            </button>
-                        </div>
-                    ) : (
-                        <div className="divide-y divide-slate-100">
-                            {videos.map((video) => (
-                                <article
-                                    key={video.id}
-                                    className="p-5 sm:p-6"
-                                >
-                                    <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-                                        <div className="min-w-0">
-                                            <p className="break-all font-semibold text-slate-800">
-                                                {video.fileName}
-                                            </p>
-                                            <p className="mt-1 text-xs text-slate-500">
-                                                {formatSize(video.size)} ·{" "}
-                                                {new Date(video.createdAt).toLocaleString()}
-                                            </p>
-                                        </div>
-
-                                        <div className="flex items-center gap-3">
-                                            <span
-                                                className={`w-fit rounded-full px-3 py-1 text-xs font-semibold ${STATUS_STYLES[video.status]}`}
-                                            >
-                                                {video.status}
-                                            </span>
-                                            <Link
-                                                to={`/videos/${video.id}`}
-                                                className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
-                                            >
-                                                View status
-                                            </Link>
-                                        </div>
-                                    </div>
-
-                                    <div className="mt-4">
-                                        <div className="mb-2 flex justify-between text-xs text-slate-500">
-                                            <span className="truncate">
-                                                {stepLabel(video)}
-                                                {video.message &&
-                                                    video.status === "PROCESSING" && (
-                                                        <span className="text-slate-400">
-                                                            {" "}· {video.message}
-                                                        </span>
-                                                    )}
-                                            </span>
-                                            <span>
-                                                {video.processingProgress}%
-                                            </span>
-                                        </div>
-
-                                        <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                                            <div
-                                                className={`h-full rounded-full transition-all duration-500 ${
-                                                    video.status === "FAILED"
-                                                        ? "bg-red-500"
-                                                        : "bg-indigo-600"
-                                                }`}
-                                                style={{
-                                                    width: `${video.processingProgress}%`,
-                                                }}
-                                            />
-                                        </div>
-                                    </div>
-
-                                    {video.status === "COMPLETED" && (
-                                        <div className="mt-4">
-                                            {video.playbackUrl ?? playbackUrls[video.id] ? (
-                                                <video
-                                                    key={video.playbackUrl ?? playbackUrls[video.id]}
-                                                    src={video.playbackUrl ?? playbackUrls[video.id]}
-                                                    controls
-                                                    className="w-full max-w-3xl rounded-xl bg-black"
-                                                />
-                                            ) : (
-                                                <p className="text-sm text-slate-500">
-                                                    Preparing processed video...
-                                                </p>
-                                            )}
-                                        </div>
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                        <div
+                            role="tablist"
+                            aria-label="Filter videos"
+                            className="flex gap-1 overflow-x-auto rounded-lg bg-muted/60 p-1"
+                        >
+                            {(
+                                [
+                                    ["all", "All"],
+                                    ["active", "In progress"],
+                                    ["completed", "Completed"],
+                                    ["failed", "Failed"],
+                                ] as [Filter, string][]
+                            ).map(([value, label]) => (
+                                <button
+                                    key={value}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={filter === value}
+                                    onClick={() => setFilter(value)}
+                                    className={cn(
+                                        "inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground",
+                                        filter === value && "bg-card text-foreground shadow-xs"
                                     )}
-                                </article>
+                                >
+                                    {label}
+                                    <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums">
+                                        {counts[value]}
+                                    </span>
+                                </button>
                             ))}
                         </div>
-                    )}
-                </section>
 
-                <footer className="mt-8 text-xs text-slate-400">
-                    Voxmend · Distributed video processing · Signed in as{" "}
-                    {user?.email ?? "—"}
-                </footer>
-            </main>
+                        <div className="relative md:w-64">
+                            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                                type="search"
+                                value={query}
+                                onChange={(event) => setQuery(event.target.value)}
+                                placeholder="Search by file name"
+                                aria-label="Search videos"
+                                className="h-9 pl-9"
+                            />
+                        </div>
+                    </div>
+                </div>
+
+                {error && (
+                    <div className="border-b p-4">
+                        <Alert variant="error">{error}</Alert>
+                    </div>
+                )}
+
+                {loading ? (
+                    <ul className="divide-y">
+                        {Array.from({ length: 3 }, (_, index) => (
+                            <li key={index} className="flex items-center gap-4 p-4 sm:p-5">
+                                <Skeleton className="size-11 rounded-xl" />
+                                <div className="flex-1 space-y-2">
+                                    <Skeleton className="h-4 w-1/3" />
+                                    <Skeleton className="h-3 w-1/4" />
+                                </div>
+                                <Skeleton className="h-6 w-20 rounded-full" />
+                            </li>
+                        ))}
+                    </ul>
+                ) : videos.length === 0 ? (
+                    <EmptyState />
+                ) : visibleVideos.length === 0 ? (
+                    <div className="px-6 py-14 text-center">
+                        <p className="font-medium">No matching videos</p>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                            Try a different filter or search term.
+                        </p>
+                    </div>
+                ) : (
+                    <ul className="divide-y">
+                        {visibleVideos.map((video) => (
+                            <li key={video.id}>
+                                <VideoRow video={video} />
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </Card>
+        </>
+    );
+}
+
+function StatCard({
+    label,
+    value,
+    icon: Icon,
+    tone,
+    loading,
+}: {
+    label: string;
+    value: number;
+    icon: LucideIcon;
+    tone: string;
+    loading: boolean;
+}) {
+    return (
+        <Card className="p-4 sm:p-5">
+            <div className="flex items-start justify-between gap-2">
+                <p className="text-sm font-medium text-muted-foreground">{label}</p>
+                <span className={cn("flex size-8 items-center justify-center rounded-lg", tone)}>
+                    <Icon className="size-4" />
+                </span>
+            </div>
+            {loading ? (
+                <Skeleton className="mt-3 h-8 w-12" />
+            ) : (
+                <p className="mt-2 text-3xl font-semibold tracking-tight tabular-nums">
+                    {value}
+                </p>
+            )}
+        </Card>
+    );
+}
+
+const iconTone: Record<VideoStatus, string> = {
+    PENDING: "bg-amber-500/10 text-amber-600 dark:text-amber-300",
+    PROCESSING: "bg-primary/10 text-primary",
+    COMPLETED: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
+    FAILED: "bg-red-500/10 text-red-600 dark:text-red-300",
+};
+
+function VideoRow({ video }: { video: Video }) {
+    const active = isInProgress(video.status);
+
+    return (
+        <Link
+            to={`/videos/${video.id}`}
+            className="group flex items-center gap-4 p-4 transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-none sm:p-5"
+        >
+            <span
+                className={cn(
+                    "flex size-11 shrink-0 items-center justify-center rounded-xl",
+                    iconTone[video.status]
+                )}
+            >
+                <FileVideo2 className="size-5" />
+            </span>
+
+            <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                    <p className="truncate font-medium">{video.fileName}</p>
+                    <StatusBadge status={video.status} className="sm:hidden" />
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                    {formatSize(video.size)} · {formatRelativeTime(video.createdAt)}
+                </p>
+
+                {active && (
+                    <div className="mt-3 flex items-center gap-3">
+                        <ProgressBar
+                            value={video.processingProgress}
+                            status={video.status}
+                            size="sm"
+                            label={`${video.fileName} progress`}
+                        />
+                        <span className="w-9 shrink-0 text-right text-xs font-medium tabular-nums">
+                            {video.processingProgress}%
+                        </span>
+                    </div>
+                )}
+                {active && (
+                    <p className="mt-1.5 truncate text-xs text-muted-foreground">
+                        {stepLabel(video)}
+                        {video.message &&
+                            video.status === "PROCESSING" &&
+                            video.message !== stepLabel(video) &&
+                            ` · ${video.message}`}
+                    </p>
+                )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-3">
+                <span className="hidden text-xs text-muted-foreground md:inline">
+                    {video.status === "COMPLETED"
+                        ? "Ready to watch"
+                        : video.status === "FAILED"
+                          ? "View details"
+                          : ""}
+                </span>
+                <StatusBadge status={video.status} className="hidden sm:inline-flex" />
+                <ChevronRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+            </div>
+        </Link>
+    );
+}
+
+function EmptyState() {
+    return (
+        <div className="flex flex-col items-center px-6 py-16 text-center">
+            <span className="flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                <Film className="size-6" />
+            </span>
+            <h3 className="mt-4 font-semibold">No videos yet</h3>
+            <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                Upload your first recording and Voxmend will remove the stutters and
+                repeated words for you.
+            </p>
+            <Link to="/upload" className={cn(buttonVariants({ size: "xl" }), "mt-6")}>
+                <Upload />
+                Upload a video
+            </Link>
         </div>
     );
 }

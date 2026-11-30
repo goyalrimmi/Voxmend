@@ -32,9 +32,11 @@ export const getUploadUrl = async (contentType: string): Promise<UploadUrlRespon
 export const uploadVideoToStorage = async (
     presignedUrl: string,
     file: File,
-    onProgress: (progress: number) => void
+    onProgress: (progress: number) => void,
+    signal?: AbortSignal
 ) => {
     await axios.put(presignedUrl, file, {
+        signal,
         headers: {
             "Content-Type": file.type,
         },

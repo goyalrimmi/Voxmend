@@ -1,195 +1,307 @@
-import { useState, useRef } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { getUploadUrl, uploadVideoToStorage, registerVideo } from "../api/upload.api";
+import axios from "axios";
+import {
+    AudioLines,
+    CloudUpload,
+    FileVideo2,
+    LoaderCircle,
+    PlayCircle,
+    Scissors,
+    Trash2,
+    Upload,
+} from "lucide-react";
+import { getUploadUrl, registerVideo, uploadVideoToStorage } from "@/api/upload.api";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert } from "@/components/ui/alert";
+import { ProgressBar } from "@/components/video/ProgressBar";
+import { formatSize } from "@/lib/video-progress";
+import { getErrorMessage } from "@/lib/errors";
+import { cn } from "@/lib/utils";
 
+type Phase = "idle" | "preparing" | "uploading" | "finalizing";
+
+const phaseLabel: Record<Exclude<Phase, "idle">, string> = {
+    preparing: "Preparing upload...",
+    uploading: "Uploading video...",
+    finalizing: "Starting processing...",
+};
+
+const nextSteps = [
+    { icon: CloudUpload, title: "Upload", body: "Your file goes straight to secure storage." },
+    { icon: AudioLines, title: "Transcribe", body: "Speech is transcribed word by word." },
+    { icon: Scissors, title: "Remove stutters", body: "Repeated words are cut out cleanly." },
+    { icon: PlayCircle, title: "Watch", body: "Play the cleaned-up video right away." },
+];
 
 export default function UploadPage() {
-    const [selectedFile, setSelectedFile] = useState<File | null>(null);
-    const [error, setError] = useState("");
-    const [requestingUrl, setRequestingUrl] = useState(false);
-    const [, setVideoKey] = useState("");
-    const [uploading, setUploading] = useState(false);
-    const [uploadProgress, setUploadProgress] = useState(0);
-    const [uploadComplete, setUploadComplete] = useState(false);
-    const [isDragging, setIsDragging] = useState(false);
-    const fileInputRef = useRef<HTMLInputElement | null>(null);
     const navigate = useNavigate();
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const abortRef = useRef<AbortController | null>(null);
 
-    const handleUpload = async () => {
-        if (!selectedFile) return;
-        const startTime = Date.now();
+    const [file, setFile] = useState<File | null>(null);
+    const [phase, setPhase] = useState<Phase>("idle");
+    const [progress, setProgress] = useState(0);
+    const [error, setError] = useState("");
+    const [isDragging, setIsDragging] = useState(false);
 
-        try {
-            setUploading(true);
-            setError("");
-            setUploadProgress(0);
-            setUploadComplete(false);
-            setRequestingUrl(true);
-            setVideoKey("");
+    const busy = phase !== "idle";
 
-            const data = await getUploadUrl(selectedFile.type);
-            setVideoKey(data.videoKey);
+    const previewUrl = useMemo(
+        () => (file ? URL.createObjectURL(file) : null),
+        [file]
+    );
 
-            await uploadVideoToStorage(
-                data.presignedUrl,
-                selectedFile,
-                setUploadProgress
-            );
+    useEffect(() => {
+        return () => {
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
+        };
+    }, [previewUrl]);
 
-            const result = await registerVideo(
-                selectedFile,
-                data.videoKey
-            );
+    // Abort an in-flight upload if the user leaves the page.
+    useEffect(() => () => abortRef.current?.abort(), []);
 
-            console.log("Video registered:", result.video);
-
-            const elapsed = Date.now() - startTime;
-            const remaining = Math.max(0, 800 - elapsed);
-
-            if (remaining > 0) {
-                await new Promise((resolve) => setTimeout(resolve, remaining));
-            }
-
-            setUploadComplete(true);
-            // Take the user straight to the live status page for this video.
-            navigate(`/videos/${result.video.id}`);
-
-            // console.log("Presigned URL: ", data.presignedUrl);
-            // console.log("Video Key: ", data.videoKey);
-        } catch (error) {
-            console.error("video upload failed:", error);
-            setError("Video upload failed. Please try again.");
-        }
-        finally {
-            setRequestingUrl(false);
-            setUploading(false);
-        }
-    };
-
-    const handleFileSelection = (file: File | null) => {
+    const selectFile = (selected: File | null) => {
         setError("");
-        setSelectedFile(null);
-        setUploadComplete(false);
-        setUploadProgress(0);
-        setVideoKey("");
+        setProgress(0);
 
-        if (!file) return;
+        if (!selected) return;
 
-        if (!file.type.startsWith("video/")) {
-            setError("Please select a valid video file.");
+        if (!selected.type.startsWith("video/")) {
+            setError("That file isn't a video. Please choose a video file such as MP4, MOV or WebM.");
             return;
         }
 
-        setSelectedFile(file);
+        setFile(selected);
     };
 
-    return (
-        <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
-            <div className="mx-auto max-w-3xl">
-                <button onClick={() => navigate("/dashboard")}
-                    className="mb-8 text-sm font-medium text-slate-600 hover:text-slate-900">
-                    Back to Dashboard
-                </button>
-                <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-                    <h1 className="text-2xl font-bold">Upload a video</h1>
-                    <p className="mt-2 text-sm text-slate-500">Select a video file to upload directly to cloudflare</p>
-                    <div>
-                        <h2 className="mt-4 text-lg font-semibold">Select your video</h2>
-                        <div
-                            onClick={() => fileInputRef.current?.click()}
+    const clearFile = () => {
+        setFile(null);
+        setProgress(0);
+        setError("");
+        if (fileInputRef.current) fileInputRef.current.value = "";
+    };
 
+    const handleDrop = (event: DragEvent<HTMLElement>) => {
+        event.preventDefault();
+        setIsDragging(false);
+        if (!busy) selectFile(event.dataTransfer.files[0] ?? null);
+    };
+
+    const handleUpload = async () => {
+        if (!file || busy) return;
+
+        const controller = new AbortController();
+        abortRef.current = controller;
+        setError("");
+        setProgress(0);
+
+        try {
+            setPhase("preparing");
+            const { presignedUrl, videoKey } = await getUploadUrl(file.type);
+
+            setPhase("uploading");
+            await uploadVideoToStorage(presignedUrl, file, setProgress, controller.signal);
+
+            setPhase("finalizing");
+            const result = await registerVideo(file, videoKey);
+
+            // Take the user straight to the live status page for this video.
+            navigate(`/videos/${result.video.id}`);
+        } catch (err) {
+            if (axios.isCancel(err)) {
+                setError("");
+            } else {
+                console.error("Video upload failed:", err);
+                setError(getErrorMessage(err, "Video upload failed. Please try again."));
+            }
+            setPhase("idle");
+            setProgress(0);
+        } finally {
+            abortRef.current = null;
+        }
+    };
+
+    const uploadedBytes = file ? Math.round((file.size * progress) / 100) : 0;
+
+    return (
+        <>
+            <PageHeader
+                eyebrow="New video"
+                title="Upload a video"
+                description="We'll transcribe it, remove stutters and repeated words, and give you a clean copy."
+            />
+
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+                <Card className="p-4 sm:p-6">
+                    {!file ? (
+                        <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
                             onDragOver={(event) => {
                                 event.preventDefault();
                                 setIsDragging(true);
                             }}
-
-                            onDragLeave={() => {
-                                setIsDragging(false);
-                            }}
-
-                            onDrop={(event) => {
-                                event.preventDefault();
-                                setIsDragging(false);
-
-                                const file = event.dataTransfer.files[0] ?? null;
-                                handleFileSelection(file);
-                            }}
-
-                            className={`mt-8 cursor-pointer rounded-xl border-2 border-dashed border-slate-300 p-10 text-center transition ${isDragging
-                            ? "border-indigo-600 bg-indigo-50"
-                            : "border-slate-300 hover:border-indigo-500 hover:bg-indigo-50" }`}>
-
-                        <div className="text-4xl"></div>
-                        <p className="mt-2 text-sm text-slate-500">Drag and drop or click to browse</p>
-                        </div>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept="video/*"
-                            className="hidden"
-                            onChange={(event) => {
-                                const file = event.target.files?.[0] ?? null;
-                                handleFileSelection(file);
-
-                                if (!file) return;
-
-                                if (!file.type.startsWith("video/")) {
-                                    setError("Please select a valid video file.");
-                                    event.target.value = "";
-                                    return;
-                                }
-                                setSelectedFile(file);
-                            }}
-                        />
-                        {selectedFile && (
-                            <p
-                                className="mt-4 text-sm font-medium text-slate-700">
-                                Selected: {selectedFile.name}
-                            </p>
-                        )}
-                        {error && (
-                            <p className="mt-4 text-sm font-medium text-red-600">
-                                {error}
-                            </p>
-                        )}
-                        <button
-                            type="button"
-                            onClick={handleUpload}
-                            disabled={!selectedFile || requestingUrl}
-                            className="mt-6 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            onDragLeave={() => setIsDragging(false)}
+                            onDrop={handleDrop}
+                            className={cn(
+                                "flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-16 text-center transition-colors focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none sm:py-20",
+                                isDragging
+                                    ? "border-primary bg-primary/5"
+                                    : "border-border hover:border-primary/50 hover:bg-muted/40"
+                            )}
                         >
-                            {uploading ? "Uploading video..." : "Upload video"}
+                            <span
+                                className={cn(
+                                    "flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary transition-transform",
+                                    isDragging && "scale-110"
+                                )}
+                            >
+                                <CloudUpload className="size-7" />
+                            </span>
+                            <p className="mt-5 font-medium">
+                                {isDragging ? "Drop to select this video" : "Drag and drop a video here"}
+                            </p>
+                            <p className="mt-1 text-sm text-muted-foreground">
+                                or <span className="font-medium text-primary">browse your files</span>
+                            </p>
+                            <p className="mt-4 text-xs text-muted-foreground">
+                                MP4, MOV, WebM and other video formats
+                            </p>
                         </button>
-                        {
-                            uploading && (
-                                <div className="mt-6">
-                                    <div className="mb-2 flex justify-between text-sm">
-                                        <span className="font-medium text-slate-700">
-                                            Uploading video...
-                                        </span>
-                                        <span className="text-slate-500">
-                                            {uploadProgress}%
-                                        </span>
-                                    </div>
-                                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                                        <div
-                                            className="h-full rounded-full bg-indigo-600 transition-all duration-300"
-                                            style={{width: `${uploadProgress}%`}}
-                                        />
-                                    </div>
+                    ) : (
+                        <div
+                            onDragOver={(event) => event.preventDefault()}
+                            onDrop={handleDrop}
+                            className="space-y-5"
+                        >
+                            {previewUrl && (
+                                <video
+                                    src={previewUrl}
+                                    controls={!busy}
+                                    muted
+                                    playsInline
+                                    className="aspect-video w-full rounded-xl bg-black object-contain"
+                                />
+                            )}
+
+                            <div className="flex items-center gap-3 rounded-xl border bg-muted/30 p-3">
+                                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                                    <FileVideo2 className="size-5" />
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                    <p className="truncate text-sm font-medium">{file.name}</p>
+                                    <p className="text-xs text-muted-foreground">
+                                        {formatSize(file.size)} · {file.type}
+                                    </p>
                                 </div>
+                                {!busy && (
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={clearFile}
+                                        aria-label="Remove file"
+                                        title="Remove file"
+                                    >
+                                        <Trash2 />
+                                    </Button>
+                                )}
+                            </div>
+
+                            {busy && (
+                                <div className="space-y-2" aria-live="polite">
+                                    <div className="flex items-center justify-between text-sm">
+                                        <span className="flex items-center gap-2 font-medium">
+                                            <LoaderCircle className="size-4 animate-spin text-primary" />
+                                            {phaseLabel[phase]}
+                                        </span>
+                                        <span className="text-muted-foreground tabular-nums">
+                                            {phase === "uploading"
+                                                ? `${formatSize(uploadedBytes)} of ${formatSize(file.size)}`
+                                                : ""}
+                                        </span>
+                                    </div>
+                                    <ProgressBar
+                                        value={phase === "finalizing" ? 100 : progress}
+                                        status="PROCESSING"
+                                        label="Upload progress"
+                                    />
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="video/*"
+                        className="hidden"
+                        onChange={(event) => selectFile(event.target.files?.[0] ?? null)}
+                    />
+
+                    {error && (
+                        <Alert variant="error" className="mt-5">
+                            {error}
+                        </Alert>
+                    )}
+
+                    <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                        {phase === "uploading" ? (
+                            <Button
+                                variant="outline"
+                                size="xl"
+                                onClick={() => abortRef.current?.abort()}
+                            >
+                                Cancel upload
+                            </Button>
+                        ) : (
+                            file &&
+                            !busy && (
+                                <Button
+                                    variant="outline"
+                                    size="xl"
+                                    onClick={() => fileInputRef.current?.click()}
+                                >
+                                    Choose another
+                                </Button>
                             )
-                        }
-                        {
-                            uploadComplete && (
-                                <p className="mt-4 text-sm font-medium text-green-700">
-                                    Video uploaded successfully to storage!
-                                </p>
-                            )
-                        }
+                        )}
+                        <Button size="xl" onClick={handleUpload} disabled={!file || busy}>
+                            {busy ? <LoaderCircle className="animate-spin" /> : <Upload />}
+                            {busy ? "Uploading..." : "Upload and process"}
+                        </Button>
                     </div>
-                </div>
+                </Card>
+
+                <Card className="h-fit">
+                    <CardHeader className="pb-3">
+                        <CardTitle>What happens next</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                        <ol className="space-y-4">
+                            {nextSteps.map(({ icon: Icon, title, body }, index) => (
+                                <li key={title} className="flex gap-3">
+                                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                                        <Icon className="size-4" />
+                                    </span>
+                                    <div>
+                                        <p className="text-sm font-medium">
+                                            {index + 1}. {title}
+                                        </p>
+                                        <p className="mt-0.5 text-xs text-muted-foreground">{body}</p>
+                                    </div>
+                                </li>
+                            ))}
+                        </ol>
+                        <p className="mt-5 border-t pt-4 text-xs text-muted-foreground">
+                            You'll see live progress as soon as the upload finishes. You can
+                            leave the page; processing continues in the background.
+                        </p>
+                    </CardContent>
+                </Card>
             </div>
-        </div>
+        </>
     );
 }

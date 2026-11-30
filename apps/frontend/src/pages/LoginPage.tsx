@@ -1,49 +1,89 @@
-import { useState , type FormEvent} from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { LoaderCircle } from "lucide-react";
 import { loginUser } from "@/api/auth.api";
-import { useNavigate } from 'react-router-dom';
+import { useAuth } from "@/hooks/useAuth";
+import { AuthLayout } from "@/components/layout/AuthLayout";
+import { Button } from "@/components/ui/button";
+import { FormField } from "@/components/ui/form-field";
+import { Alert } from "@/components/ui/alert";
+import { getErrorMessage } from "@/lib/errors";
 
-const LoginPage = () => {
-    const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
+const loginSchema = z.object({
+    email: z.email("Enter a valid email address"),
+    password: z.string().min(1, "Enter your password"),
+});
 
+type LoginValues = z.infer<typeof loginSchema>;
+
+export default function LoginPage() {
     const { login } = useAuth();
     const navigate = useNavigate();
+    const [serverError, setServerError] = useState("");
 
-    const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-        e.preventDefault();
+    const {
+        register,
+        handleSubmit,
+        formState: { errors, isSubmitting },
+    } = useForm<LoginValues>({
+        resolver: zodResolver(loginSchema),
+        defaultValues: { email: "", password: "" },
+    });
+
+    const onSubmit = async (values: LoginValues) => {
+        setServerError("");
 
         try {
-            const data = await loginUser(email, password);
+            const data = await loginUser(values.email, values.password);
             login(data.token, data.user);
-            navigate("/dashboard");
-            // console.log("Login successful:", data);
-
+            navigate("/dashboard", { replace: true });
         } catch (error) {
-            console.error('Authentication error: ', error);
+            setServerError(getErrorMessage(error, "Could not sign you in. Please try again."));
         }
     };
 
     return (
-        <form onSubmit={handleSubmit}>
-            <h2>Login</h2>
-            <input
-                type='email'
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder='Email'
-                required
-            />
-            <input
-                type='password'
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder='Password'
-                required
-            />
-            <button type='submit'>Log In</button>
-        </form>
-    );
-};
+        <AuthLayout
+            title="Welcome back"
+            description="Sign in to manage and process your videos."
+            footer={
+                <>
+                    Don't have an account?{" "}
+                    <Link to="/register" className="font-medium text-primary hover:underline">
+                        Create one
+                    </Link>
+                </>
+            }
+        >
+            <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
+                {serverError && <Alert variant="error">{serverError}</Alert>}
 
-export default LoginPage;
+                <FormField
+                    label="Email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="you@example.com"
+                    autoFocus
+                    error={errors.email?.message}
+                    {...register("email")}
+                />
+                <FormField
+                    label="Password"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="••••••••"
+                    error={errors.password?.message}
+                    {...register("password")}
+                />
+
+                <Button type="submit" size="xl" className="w-full" disabled={isSubmitting}>
+                    {isSubmitting && <LoaderCircle className="animate-spin" />}
+                    {isSubmitting ? "Signing in..." : "Sign in"}
+                </Button>
+            </form>
+        </AuthLayout>
+    );
+}
