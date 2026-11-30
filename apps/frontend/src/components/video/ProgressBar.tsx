@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 const fill: Record<VideoStatus, string> = {
     PENDING: "bg-amber-500",
     PROCESSING: "bg-primary",
+    REVIEW: "bg-sky-500",
     COMPLETED: "bg-emerald-500",
     FAILED: "bg-red-500",
 };

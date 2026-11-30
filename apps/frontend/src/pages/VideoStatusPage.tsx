@@ -4,30 +4,35 @@ import {
     ArrowLeft,
     Check,
     CircleAlert,
-    ExternalLink,
     FileVideo2,
+    ListChecks,
     LoaderCircle,
-    Sparkles,
+    RotateCcw,
     Upload,
     X,
 } from "lucide-react";
 import { getVideo, getVideoPlaybackUrl, type Video } from "@/api/video.api";
 import { useVideoSocket } from "@/hooks/useVideoSocket";
+import { useVideoAnalysis } from "@/hooks/useVideoAnalysis";
 import {
     PIPELINE_STEPS,
+    RENDER_STEPS,
     STEP_LABELS,
     applyProgress,
     eventToUpdate,
     formatSize,
     isInProgress,
     pipelineStepFor,
+    renderStepFor,
     snapshotToUpdate,
     stepLabel,
     type VideoProgressEvent,
     type VideoSnapshot,
+    type VideoStep,
 } from "@/lib/video-progress";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -35,6 +40,8 @@ import { Alert } from "@/components/ui/alert";
 import { StatusBadge } from "@/components/video/StatusBadge";
 import { ProgressBar } from "@/components/video/ProgressBar";
 import { LiveIndicator } from "@/components/video/LiveIndicator";
+import { ReviewEditor } from "@/components/review/ReviewEditor";
+import { CompareView } from "@/components/review/CompareView";
 
 export default function VideoStatusPage() {
     const { id: videoId = "" } = useParams();
@@ -42,6 +49,9 @@ export default function VideoStatusPage() {
     const [video, setVideo] = useState<Video | null>(null);
     const [notFound, setNotFound] = useState(false);
     const [loadError, setLoadError] = useState("");
+    const [editing, setEditing] = useState(false);
+    // Bumped on every render request so the analysis is fetched fresh after.
+    const [renderCount, setRenderCount] = useState(0);
     const playbackRequestedRef = useRef(false);
 
     const mergeSnapshot = useCallback((snapshot: VideoSnapshot) => {
@@ -58,6 +68,11 @@ export default function VideoStatusPage() {
                       step: snapshot.step,
                       message: snapshot.message,
                       playbackUrl: snapshot.playbackUrl,
+                      reviewCuts: snapshot.reviewCuts,
+                      duration: snapshot.duration,
+                      processedDuration: snapshot.processedDuration,
+                      cutsDetected: snapshot.cutsDetected,
+                      stuttersRemoved: snapshot.stuttersRemoved,
                   }
         );
     }, []);
@@ -97,14 +112,21 @@ export default function VideoStatusPage() {
 
                 setVideo((current) =>
                     current
-                        ? applyProgress(
-                              current,
-                              {
-                                  status: loaded.status,
-                                  progress: loaded.processingProgress,
-                              },
-                              "snapshot"
-                          )
+                        ? {
+                              ...applyProgress(
+                                  current,
+                                  {
+                                      status: loaded.status,
+                                      progress: loaded.processingProgress,
+                                      stuttersRemoved: loaded.stuttersRemoved,
+                                      cutsDetected: loaded.cutsDetected,
+                                      duration: loaded.duration,
+                                      processedDuration: loaded.processedDuration,
+                                  },
+                                  "snapshot"
+                              ),
+                              reviewCuts: loaded.reviewCuts,
+                          }
                         : loaded
                 );
             })
@@ -152,6 +174,36 @@ export default function VideoStatusPage() {
             });
     }, [needsPlaybackUrl, videoId]);
 
+    // The transcript and cuts exist once analysis has finished.
+    const status = video?.status;
+    const analyzed =
+        status === "REVIEW" ||
+        status === "COMPLETED" ||
+        (status === "FAILED" && video?.cutsDetected != null);
+    const analysisKey = analyzed ? `${status}:${renderCount}` : null;
+    const analysisState = useVideoAnalysis(videoId, analysisKey);
+
+    const handleSubmitted = () => {
+        setEditing(false);
+        setRenderCount((count) => count + 1);
+        playbackRequestedRef.current = false;
+        // Show the queued state right away; live events take over from here.
+        setVideo((current) =>
+            current
+                ? applyProgress(
+                      current,
+                      {
+                          status: "PENDING",
+                          progress: 0,
+                          step: "queued",
+                          message: "Waiting in queue to render",
+                      },
+                      "live"
+                  )
+                : current
+        );
+    };
+
     return (
         <>
             <div className="mb-6 flex items-center justify-between gap-4">
@@ -175,169 +227,259 @@ export default function VideoStatusPage() {
             ) : !video ? (
                 <LoadingState />
             ) : (
-                <StatusView video={video} />
+                <StatusView
+                    video={video}
+                    analysisKey={analysisKey}
+                    analysisState={analysisState}
+                    editing={editing}
+                    onEdit={() => setEditing(true)}
+                    onCancelEdit={() => setEditing(false)}
+                    onSubmitted={handleSubmitted}
+                />
             )}
         </>
     );
 }
 
-function StatusView({ video }: { video: Video }) {
+type AnalysisState = ReturnType<typeof useVideoAnalysis>;
+
+function StatusView({
+    video,
+    analysisKey,
+    analysisState,
+    editing,
+    onEdit,
+    onCancelEdit,
+    onSubmitted,
+}: {
+    video: Video;
+    analysisKey: string | null;
+    analysisState: AnalysisState;
+    editing: boolean;
+    onEdit: () => void;
+    onCancelEdit: () => void;
+    onSubmitted: () => void;
+}) {
     const failed = video.status === "FAILED";
     const completed = video.status === "COMPLETED";
     const active = isInProgress(video.status);
+    const { analysis } = analysisState;
+    const canEdit = !!analysis && analysis.cuts.length > 0;
+
+    // Review (or edit) mode: the cut editor takes the full width.
+    if (video.status === "REVIEW" || (editing && (completed || failed))) {
+        return (
+            <div className="space-y-6">
+                <VideoHeader video={video}>
+                    {video.status === "REVIEW" && (
+                        <p className="mt-4 flex items-start gap-2 rounded-xl bg-sky-500/10 px-4 py-3 text-sm text-sky-800 dark:text-sky-200">
+                            <ListChecks className="mt-0.5 size-4 shrink-0" />
+                            Analysis complete. Choose which stutters to remove, then render
+                            your video.
+                        </p>
+                    )}
+                </VideoHeader>
+
+                {analysis ? (
+                    <ReviewEditor
+                        key={analysisKey}
+                        videoId={video.id}
+                        analysis={analysis}
+                        mode={video.status === "REVIEW" ? "review" : "edit"}
+                        onCancel={video.status === "REVIEW" ? undefined : onCancelEdit}
+                        onSubmitted={onSubmitted}
+                    />
+                ) : analysisState.error ? (
+                    <Alert variant="error">
+                        <p>{analysisState.error}</p>
+                        <Button variant="outline" size="sm" className="mt-3" onClick={analysisState.retry}>
+                            <RotateCcw />
+                            Try again
+                        </Button>
+                    </Alert>
+                ) : (
+                    <EditorSkeleton />
+                )}
+            </div>
+        );
+    }
+
+    if (completed) {
+        return (
+            <div className="space-y-6">
+                <VideoHeader video={video}>
+                    <div className="mt-6 border-t pt-6">
+                        <CompareView
+                            key={analysisKey ?? "none"}
+                            video={video}
+                            analysis={analysis}
+                            onEdit={canEdit ? onEdit : undefined}
+                        />
+                    </div>
+                </VideoHeader>
+                <NextActions />
+            </div>
+        );
+    }
+
+    const renderJob = video.cutsDetected != null;
+    const steps: readonly VideoStep[] = renderJob
+        ? RENDER_STEPS
+        : PIPELINE_STEPS.filter((step) => step !== "review" || video.reviewCuts !== false);
+    const currentStep = renderJob ? renderStepFor(video) : pipelineStepFor(video);
 
     return (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <div className="min-w-0 space-y-6">
-                <Card className="p-5 sm:p-6">
-                    <div className="flex items-start gap-4">
-                        <span className="hidden size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary sm:flex">
-                            <FileVideo2 className="size-6" />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight sm:text-2xl">
-                                    {video.fileName}
-                                </h1>
-                                <StatusBadge status={video.status} />
+                <VideoHeader video={video}>
+                    <div className="mt-8" aria-live="polite">
+                        <div className="mb-3 flex items-end justify-between gap-4">
+                            <div className="min-w-0">
+                                <p className="font-medium">{stepLabel(video)}</p>
+                                {video.message && video.message !== stepLabel(video) && (
+                                    <p className="mt-0.5 truncate text-sm text-muted-foreground">
+                                        {video.message}
+                                    </p>
+                                )}
                             </div>
-                            <p className="mt-1 text-sm text-muted-foreground">
-                                {formatSize(video.size)} · Uploaded {formatDateTime(video.createdAt)}
+                            <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                                {video.processingProgress}%
+                            </span>
+                        </div>
+                        <ProgressBar
+                            value={video.processingProgress}
+                            status={video.status}
+                            size="lg"
+                            label="Processing progress"
+                        />
+                        {active && (
+                            <p className="mt-3 text-xs text-muted-foreground">
+                                Updates arrive live. You can leave this page; processing
+                                continues in the background.
                             </p>
-                        </div>
+                        )}
                     </div>
-
-                    {!completed && (
-                        <div className="mt-8" aria-live="polite">
-                            <div className="mb-3 flex items-end justify-between gap-4">
-                                <div className="min-w-0">
-                                    <p className="font-medium">{stepLabel(video)}</p>
-                                    {video.message && video.message !== stepLabel(video) && (
-                                        <p className="mt-0.5 truncate text-sm text-muted-foreground">
-                                            {video.message}
-                                        </p>
-                                    )}
-                                </div>
-                                <span className="text-3xl font-semibold tracking-tight tabular-nums">
-                                    {video.processingProgress}%
-                                </span>
-                            </div>
-                            <ProgressBar
-                                value={video.processingProgress}
-                                status={video.status}
-                                size="lg"
-                                label="Processing progress"
-                            />
-                            {active && (
-                                <p className="mt-3 text-xs text-muted-foreground">
-                                    Updates arrive live. You can leave this page; processing
-                                    continues in the background.
-                                </p>
-                            )}
-                        </div>
-                    )}
 
                     {failed && (
                         <Alert variant="error" className="mt-6">
                             <p className="font-medium">Processing failed</p>
                             <p className="mt-0.5 opacity-90">
                                 {video.message ?? "Video processing failed after all retry attempts."}{" "}
-                                Please try uploading the video again.
+                                {canEdit
+                                    ? "Your transcript is saved, so you can review the cuts and try rendering again."
+                                    : "Please try uploading the video again."}
                             </p>
                         </Alert>
                     )}
+                </VideoHeader>
 
-                    {completed && <CompletedSection video={video} />}
-                </Card>
-
-                {(completed || failed) && (
-                    <div className="flex flex-wrap gap-2">
-                        <Link to="/upload" className={buttonVariants({ size: "xl" })}>
-                            <Upload />
-                            Upload another video
-                        </Link>
-                        <Link
-                            to="/dashboard"
-                            className={buttonVariants({ variant: "outline", size: "xl" })}
-                        >
-                            Go to dashboard
-                        </Link>
-                    </div>
+                {failed && (
+                    <NextActions>
+                        {canEdit && (
+                            <Button size="xl" onClick={onEdit}>
+                                <RotateCcw />
+                                Review cuts and try again
+                            </Button>
+                        )}
+                    </NextActions>
                 )}
             </div>
 
             <Card className="h-fit">
                 <CardHeader className="pb-2">
-                    <CardTitle>Pipeline</CardTitle>
+                    <CardTitle>{renderJob ? "Rendering" : "Pipeline"}</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <StepTimeline video={video} />
+                    <StepTimeline video={video} steps={steps} currentStep={currentStep} />
                 </CardContent>
             </Card>
         </div>
     );
 }
 
-function CompletedSection({ video }: { video: Video }) {
+function VideoHeader({ video, children }: { video: Video; children?: React.ReactNode }) {
     return (
-        <section className="mt-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                    <span className="flex size-8 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
-                        <Sparkles className="size-4" />
-                    </span>
-                    <div>
-                        <h2 className="font-semibold">Done! Your video is ready</h2>
-                        <p className="text-sm text-muted-foreground">
-                            {typeof video.stuttersRemoved === "number"
-                                ? video.stuttersRemoved === 0
-                                    ? "No stutters were found. Your video was already clean."
-                                    : `${video.stuttersRemoved} stutter${video.stuttersRemoved === 1 ? "" : "s"} removed.`
-                                : "Here's your processed video."}
-                        </p>
+        <Card className="p-5 sm:p-6">
+            <div className="flex items-start gap-4">
+                <span className="hidden size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary sm:flex">
+                    <FileVideo2 className="size-6" />
+                </span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight sm:text-2xl">
+                            {video.fileName}
+                        </h1>
+                        <StatusBadge status={video.status} />
                     </div>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                        {formatSize(video.size)} · Uploaded {formatDateTime(video.createdAt)}
+                    </p>
                 </div>
-                {video.playbackUrl && (
-                    <a
-                        href={video.playbackUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className={buttonVariants({ variant: "outline" })}
-                    >
-                        <ExternalLink />
-                        Open in new tab
-                    </a>
-                )}
             </div>
+            {children}
+        </Card>
+    );
+}
 
-            {video.playbackUrl ? (
-                <video
-                    key={video.playbackUrl}
-                    src={video.playbackUrl}
-                    controls
-                    playsInline
-                    className="mt-5 aspect-video w-full rounded-xl bg-black object-contain"
-                />
-            ) : (
-                <div className="mt-5 flex aspect-video w-full items-center justify-center rounded-xl bg-muted text-sm text-muted-foreground">
-                    <LoaderCircle className="mr-2 size-4 animate-spin" />
-                    Preparing processed video...
+function NextActions({ children }: { children?: React.ReactNode }) {
+    return (
+        <div className="flex flex-wrap gap-2">
+            {children}
+            <Link
+                to="/upload"
+                className={buttonVariants({ size: "xl", variant: children ? "outline" : "default" })}
+            >
+                <Upload />
+                Upload another video
+            </Link>
+            <Link
+                to="/dashboard"
+                className={buttonVariants({ variant: "outline", size: "xl" })}
+            >
+                Go to dashboard
+            </Link>
+        </div>
+    );
+}
+
+function EditorSkeleton() {
+    return (
+        <Card className="space-y-5 p-6">
+            <Skeleton className="h-6 w-40" />
+            <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+                <div className="space-y-4">
+                    <Skeleton className="aspect-video w-full rounded-xl" />
+                    <Skeleton className="h-9 w-full rounded-lg" />
+                    <Skeleton className="h-32 w-full rounded-xl" />
                 </div>
-            )}
-        </section>
+                <div className="space-y-3">
+                    {Array.from({ length: 6 }, (_, index) => (
+                        <Skeleton key={index} className="h-12 w-full" />
+                    ))}
+                </div>
+            </div>
+        </Card>
     );
 }
 
 type StepState = "complete" | "active" | "failed" | "upcoming";
 
-function StepTimeline({ video }: { video: Video }) {
+function StepTimeline({
+    video,
+    steps,
+    currentStep,
+}: {
+    video: Video;
+    steps: readonly VideoStep[];
+    currentStep: VideoStep;
+}) {
     const failed = video.status === "FAILED";
     const completed = video.status === "COMPLETED";
-    const currentIndex = PIPELINE_STEPS.indexOf(pipelineStepFor(video));
+    const currentIndex = steps.indexOf(currentStep);
 
     return (
         <ol className="relative">
-            {PIPELINE_STEPS.map((step, index) => {
+            {steps.map((step, index) => {
                 const state: StepState =
                     completed || index < currentIndex
                         ? "complete"
@@ -346,7 +488,7 @@ function StepTimeline({ video }: { video: Video }) {
                               ? "failed"
                               : "active"
                           : "upcoming";
-                const last = index === PIPELINE_STEPS.length - 1;
+                const last = index === steps.length - 1;
 
                 return (
                     <li key={step} className="relative flex gap-3 pb-5 last:pb-0">

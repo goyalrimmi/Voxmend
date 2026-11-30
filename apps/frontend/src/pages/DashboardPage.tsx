@@ -5,6 +5,7 @@ import {
     CircleAlert,
     CircleCheck,
     Film,
+    ListChecks,
     FileVideo2,
     LoaderCircle,
     RefreshCw,
@@ -35,11 +36,12 @@ import { StatusBadge } from "@/components/video/StatusBadge";
 import { ProgressBar } from "@/components/video/ProgressBar";
 import { LiveIndicator } from "@/components/video/LiveIndicator";
 
-type Filter = "all" | "active" | "completed" | "failed";
+type Filter = "all" | "active" | "review" | "completed" | "failed";
 
 const filterMatches: Record<Filter, (status: VideoStatus) => boolean> = {
     all: () => true,
     active: isInProgress,
+    review: (status) => status === "REVIEW",
     completed: (status) => status === "COMPLETED",
     failed: (status) => status === "FAILED",
 };
@@ -144,6 +146,7 @@ export default function DashboardPage() {
         () => ({
             all: videos.length,
             active: videos.filter((video) => isInProgress(video.status)).length,
+            review: videos.filter((video) => video.status === "REVIEW").length,
             completed: videos.filter((video) => video.status === "COMPLETED").length,
             failed: videos.filter((video) => video.status === "FAILED").length,
         }),
@@ -181,18 +184,19 @@ export default function DashboardPage() {
                 className="mb-8 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4"
             >
                 <StatCard
-                    label="Total videos"
-                    value={counts.all}
-                    icon={Film}
+                    label="In progress"
+                    value={counts.active}
+                    icon={LoaderCircle}
                     tone="text-primary bg-primary/10"
                     loading={loading}
                 />
                 <StatCard
-                    label="In progress"
-                    value={counts.active}
-                    icon={LoaderCircle}
-                    tone="text-amber-600 bg-amber-500/10 dark:text-amber-300"
+                    label="Needs review"
+                    value={counts.review}
+                    icon={ListChecks}
+                    tone="text-sky-600 bg-sky-500/10 dark:text-sky-300"
                     loading={loading}
+                    onClick={counts.review > 0 ? () => setFilter("review") : undefined}
                 />
                 <StatCard
                     label="Completed"
@@ -241,6 +245,7 @@ export default function DashboardPage() {
                                 [
                                     ["all", "All"],
                                     ["active", "In progress"],
+                                    ["review", "Needs review"],
                                     ["completed", "Completed"],
                                     ["failed", "Failed"],
                                 ] as [Filter, string][]
@@ -326,15 +331,35 @@ function StatCard({
     icon: Icon,
     tone,
     loading,
+    onClick,
 }: {
     label: string;
     value: number;
     icon: LucideIcon;
     tone: string;
     loading: boolean;
+    onClick?: () => void;
 }) {
     return (
-        <Card className="p-4 sm:p-5">
+        <Card
+            className={cn(
+                "p-4 sm:p-5",
+                onClick && "cursor-pointer transition-colors hover:border-sky-500/40"
+            )}
+            onClick={onClick}
+            role={onClick ? "button" : undefined}
+            tabIndex={onClick ? 0 : undefined}
+            onKeyDown={
+                onClick
+                    ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              onClick();
+                          }
+                      }
+                    : undefined
+            }
+        >
             <div className="flex items-start justify-between gap-2">
                 <p className="text-sm font-medium text-muted-foreground">{label}</p>
                 <span className={cn("flex size-8 items-center justify-center rounded-lg", tone)}>
@@ -355,6 +380,7 @@ function StatCard({
 const iconTone: Record<VideoStatus, string> = {
     PENDING: "bg-amber-500/10 text-amber-600 dark:text-amber-300",
     PROCESSING: "bg-primary/10 text-primary",
+    REVIEW: "bg-sky-500/10 text-sky-600 dark:text-sky-300",
     COMPLETED: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
     FAILED: "bg-red-500/10 text-red-600 dark:text-red-300",
 };
@@ -415,7 +441,11 @@ function VideoRow({ video }: { video: Video }) {
                         ? "Ready to watch"
                         : video.status === "FAILED"
                           ? "View details"
-                          : ""}
+                          : video.status === "REVIEW"
+                            ? typeof video.cutsDetected === "number"
+                                ? `${video.cutsDetected} cut${video.cutsDetected === 1 ? "" : "s"} to review`
+                                : "Review cuts"
+                            : ""}
                 </span>
                 <StatusBadge status={video.status} className="hidden sm:inline-flex" />
                 <ChevronRight className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />

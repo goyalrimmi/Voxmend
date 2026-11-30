@@ -3,13 +3,18 @@ import "dotenv/config";
 import { Job, Worker } from "bullmq";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import prisma from "../src/config/prisma.js";
-import { VIDEO_QUEUE_NAME } from "../src/queues/video.queue.js";
+import {
+    PROCESS_VIDEO_JOB,
+    RENDER_VIDEO_JOB,
+    VIDEO_QUEUE_NAME,
+    type VideoJobData,
+} from "../src/queues/video.queue.js";
 import redisConnection from "../src/utils/redis.js";
 import { publishVideoProgress } from "../src/services/progress-publisher.js";
 import type {
@@ -17,18 +22,13 @@ import type {
     VideoProgressResult,
     VideoStep,
 } from "../src/types/progress.js";
+import { parseCuts, parseTranscript, type VideoCut } from "../src/types/cuts.js";
 
 import {
     cleanupWorkspace,
     downloadOriginalVideo,
     uploadProcessedVideo,
 } from "./utils/videoStorage.js";
-
-interface VideoJobData {
-    videoId: string;
-    storageKey: string;
-    userId: string;
-}
 
 const workerDirectory = dirname(fileURLToPath(import.meta.url));
 // Run from source, this file is in workers/; compiled, it's in dist/workers/.
@@ -46,18 +46,31 @@ const pythonExecutable =
     process.env.PYTHON_EXECUTABLE ||
     (existsSync(virtualEnvPython) ? virtualEnvPython : "python");
 
+/** Where each phase sits on the overall 0-100 progress scale. */
+interface ProgressRanges {
+    downloadStart: number;
+    downloadEnd: number;
+    transcribeStart: number;
+    transcribeEnd: number;
+    renderStart: number;
+    renderEnd: number;
+    uploadStart: number;
+    uploadEnd: number;
+}
+
 /**
- * How the overall 0-100 progress is split across the pipeline:
+ * process-video job:
  *
  *   0       queued (set by the API)
  *   5-15    downloading_video
  *   18-25   extracting_audio
  *   28-60   transcribing (Whisper, reported per segment)
- *   62-92   removing_stutters (detection + ffmpeg render)
+ *   62      stutters detected -> REVIEW, or keep going:
+ *   66-92   removing_stutters (ffmpeg render)
  *   94-99   uploading
  *   100     done
  */
-const RANGE = {
+const PROCESS_RANGES: ProgressRanges = {
     downloadStart: 5,
     downloadEnd: 15,
     transcribeStart: 28,
@@ -66,59 +79,46 @@ const RANGE = {
     renderEnd: 92,
     uploadStart: 94,
     uploadEnd: 99,
-} as const;
+};
+
+/** render-video job: no transcription, so rendering gets most of the bar. */
+const RENDER_RANGES: ProgressRanges = {
+    downloadStart: 5,
+    downloadEnd: 15,
+    transcribeStart: 15,
+    transcribeEnd: 15,
+    renderStart: 20,
+    renderEnd: 92,
+    uploadStart: 94,
+    uploadEnd: 99,
+};
 
 /** Python processor events that map to a fixed point in the pipeline. */
-const PYTHON_STAGES: Record<
-    string,
-    { progress: number; step: VideoStep; message: string }
-> = {
-    extracting_audio: {
-        progress: 18,
-        step: "extracting_audio",
-        message: "Extracting audio track",
-    },
-    audio_extracted: {
-        progress: 22,
-        step: "extracting_audio",
-        message: "Audio extracted",
-    },
-    loading_model: {
-        progress: 25,
-        step: "transcribing",
-        message: "Loading speech recognition model",
-    },
-    transcribing: {
-        progress: RANGE.transcribeStart,
-        step: "transcribing",
-        message: "Transcribing speech",
-    },
-    transcription_complete: {
-        progress: RANGE.transcribeEnd,
-        step: "transcribing",
-        message: "Transcription complete",
-    },
-    repetition_detection_complete: {
-        progress: 62,
-        step: "removing_stutters",
-        message: "Detecting stutters",
-    },
-    editing_video: {
-        progress: RANGE.renderStart,
-        step: "removing_stutters",
-        message: "Removing stutters and rendering video",
-    },
-    video_rendered: {
-        progress: RANGE.renderEnd,
-        step: "removing_stutters",
-        message: "Video rendered",
-    },
-    processing_complete: {
-        progress: 93,
-        step: "removing_stutters",
-        message: "Processing complete",
-    },
-};
+function stageFor(
+    name: string,
+    ranges: ProgressRanges
+): { progress: number; step: VideoStep; message: string } | undefined {
+    switch (name) {
+        case "extracting_audio":
+            return { progress: 18, step: "extracting_audio", message: "Extracting audio track" };
+        case "audio_extracted":
+            return { progress: 22, step: "extracting_audio", message: "Audio extracted" };
+        case "loading_model":
+            return { progress: 25, step: "transcribing", message: "Loading speech recognition model" };
+        case "transcribing":
+            return { progress: ranges.transcribeStart, step: "transcribing", message: "Transcribing speech" };
+        case "transcription_complete":
+            return { progress: ranges.transcribeEnd, step: "transcribing", message: "Transcription complete" };
+        case "repetition_detection_complete":
+            return { progress: 62, step: "removing_stutters", message: "Detecting stutters" };
+        case "editing_video":
+            return { progress: ranges.renderStart, step: "removing_stutters", message: "Removing stutters and rendering video" };
+        case "video_rendered":
+            return { progress: ranges.renderEnd, step: "removing_stutters", message: "Video rendered" };
+        default:
+            return undefined;
+    }
+}
 
 const lerp = (from: number, to: number, percent: number) =>
     from + ((to - from) * Math.max(0, Math.min(100, percent))) / 100;
@@ -238,22 +238,22 @@ class ProgressReporter {
 
 interface ProcessorResult {
     stuttersRemoved: number;
+    outputDuration?: number;
 }
 
 async function runPythonProcessor(
-    inputPath: string,
-    outputPath: string,
-    reporter: ProgressReporter
+    args: string[],
+    reporter: ProgressReporter,
+    ranges: ProgressRanges
 ): Promise<ProcessorResult> {
     if (!existsSync(processorPath)) {
         throw new Error(`Python processor not found: ${processorPath}`);
     }
 
-    console.log("Starting Python processor...");
+    console.log("Starting Python processor:", args[0]);
     console.log("Python executable:", pythonExecutable);
-    console.log("Processor:", processorPath);
 
-    const child = spawn(pythonExecutable, [processorPath, inputPath, outputPath], {
+    const child = spawn(pythonExecutable, [processorPath, ...args], {
         cwd: backendDirectory,
         stdio: ["ignore", "pipe", "pipe"],
     });
@@ -277,7 +277,7 @@ async function runPythonProcessor(
         crlfDelay: Infinity,
     });
 
-    let stuttersRemoved = 0;
+    const result: ProcessorResult = { stuttersRemoved: 0 };
     let processorError: string | undefined;
 
     for await (const line of lines) {
@@ -297,7 +297,7 @@ async function runPythonProcessor(
 
         if (name === "transcribing_progress") {
             await reporter.report(
-                lerp(RANGE.transcribeStart, RANGE.transcribeEnd, percent),
+                lerp(ranges.transcribeStart, ranges.transcribeEnd, percent),
                 "transcribing",
                 `Transcribing speech (${percent}%)`
             );
@@ -306,7 +306,7 @@ async function runPythonProcessor(
 
         if (name === "rendering_progress") {
             await reporter.report(
-                lerp(RANGE.renderStart, RANGE.renderEnd, percent),
+                lerp(ranges.renderStart, ranges.renderEnd, percent),
                 "removing_stutters",
                 `Removing stutters and rendering video (${percent}%)`
             );
@@ -324,11 +324,14 @@ async function runPythonProcessor(
             continue;
         }
 
-        if (name === "video_rendered" && typeof event.cuts === "number") {
-            stuttersRemoved = event.cuts;
+        if (name === "video_rendered") {
+            if (typeof event.cuts === "number") result.stuttersRemoved = event.cuts;
+            if (typeof event.output_duration === "number") {
+                result.outputDuration = event.output_duration;
+            }
         }
 
-        const stage = PYTHON_STAGES[name];
+        const stage = stageFor(name, ranges);
 
         if (!stage) continue;
 
@@ -355,140 +358,293 @@ async function runPythonProcessor(
         );
     }
 
+    return result;
+}
+
+interface JobContext {
+    job: Job<VideoJobData>;
+    reporter: ProgressReporter;
+    attempt: number;
+    attempts: number;
+    /** Register the temp directory so it is removed when the job ends. */
+    useWorkspace: (path: string) => void;
+}
+
+/** Download the original into a fresh workspace, reporting progress. */
+async function downloadForJob(ctx: JobContext, ranges: ProgressRanges) {
+    const { videoId, storageKey, userId } = ctx.job.data;
+
+    await ctx.reporter.report(
+        ranges.downloadStart,
+        "downloading_video",
+        ctx.attempt > 1
+            ? `Downloading original video (attempt ${ctx.attempt} of ${ctx.attempts})`
+            : "Downloading original video",
+        { skipDb: true }
+    );
+
+    const download = await downloadOriginalVideo({ videoId, storageKey, userId });
+
+    ctx.useWorkspace(download.workspace);
+
+    console.log("Original video downloaded:", download.filePath);
+    console.log("Original size:", download.fileSize, "bytes");
+
+    await ctx.reporter.report(
+        ranges.downloadEnd,
+        "downloading_video",
+        "Original video downloaded"
+    );
+
+    return download;
+}
+
+/** Render with the enabled cuts, upload the result and mark the video COMPLETED. */
+async function renderAndPublish(
+    ctx: JobContext,
+    input: { filePath: string; workspace: string },
+    cuts: VideoCut[],
+    duration: number | null,
+    ranges: ProgressRanges
+) {
+    const { videoId, storageKey, userId } = ctx.job.data;
+    const enabled = cuts.filter((cut) => cut.enabled);
+
+    const cutsPath = join(input.workspace, "cuts.json");
+    const outputPath = join(input.workspace, "processed.mp4");
+
+    await writeFile(
+        cutsPath,
+        JSON.stringify(enabled.map(({ start, end }) => ({ start, end })))
+    );
+
+    const { stuttersRemoved, outputDuration } = await runPythonProcessor(
+        ["render", input.filePath, outputPath, cutsPath],
+        ctx.reporter,
+        ranges
+    );
+
     const outputStats = await stat(outputPath);
 
     if (outputStats.size === 0) {
         throw new Error("Python processor produced an empty output file");
     }
 
-    console.log("Python processing completed:", outputPath);
-    console.log("Processed file size:", outputStats.size, "bytes");
+    console.log("Uploading processed video...");
 
-    return { stuttersRemoved };
+    await ctx.reporter.report(
+        ranges.uploadStart,
+        "uploading",
+        "Uploading processed video"
+    );
+
+    const upload = await uploadProcessedVideo({
+        filePath: outputPath,
+        videoId,
+        userId,
+        onProgress: (fraction) => {
+            const percent = Math.floor(fraction * 100);
+
+            void ctx.reporter.report(
+                lerp(ranges.uploadStart, ranges.uploadEnd, percent),
+                "uploading",
+                `Uploading processed video (${percent}%)`
+            );
+        },
+    });
+
+    console.log("Processed video uploaded:", upload.processedStorageKey);
+
+    // Upload progress reports are fire-and-forget; let them land before
+    // the final state so none of them can overwrite it.
+    await ctx.reporter.flush();
+
+    await prisma.video.updateMany({
+        where: { id: videoId, userId, storageKey },
+        data: {
+            status: "COMPLETED",
+            processedStorageKey: upload.processedStorageKey,
+            processingProgress: 100,
+            stuttersRemoved,
+            processedDuration: outputDuration ?? null,
+        },
+    });
+
+    // The WebSocket server attaches a playback URL to this event.
+    await ctx.reporter.report(100, "done", "Done!", {
+        status: "COMPLETED",
+        skipDb: true,
+        result: {
+            stuttersRemoved,
+            duration: duration ?? undefined,
+            processedDuration: outputDuration,
+        },
+    });
+
+    return { processedStorageKey: upload.processedStorageKey, stuttersRemoved };
 }
+
+/** Transcribe and detect cuts; then wait for review, or render straight away. */
+async function processVideo(ctx: JobContext) {
+    const { videoId, storageKey, userId } = ctx.job.data;
+
+    const updated = await prisma.video.updateMany({
+        where: { id: videoId, userId, storageKey },
+        data: {
+            status: "PROCESSING",
+            processingProgress: PROCESS_RANGES.downloadStart,
+        },
+    });
+
+    if (updated.count === 0) {
+        throw new Error("Video record not found or ownership mismatch");
+    }
+
+    const download = await downloadForJob(ctx, PROCESS_RANGES);
+    const analysisPath = join(download.workspace, "analysis.json");
+
+    await runPythonProcessor(
+        ["analyze", download.filePath, analysisPath],
+        ctx.reporter,
+        PROCESS_RANGES
+    );
+
+    const analysis = JSON.parse(await readFile(analysisPath, "utf8")) as {
+        duration?: unknown;
+        words?: unknown;
+        cuts?: unknown;
+    };
+
+    const duration =
+        typeof analysis.duration === "number" ? analysis.duration : null;
+    const words = parseTranscript(analysis.words);
+    const cuts = parseCuts(analysis.cuts);
+
+    const video = await prisma.video.update({
+        where: { id: videoId },
+        data: {
+            transcript: words,
+            cuts,
+            duration,
+            cutsDetected: cuts.length,
+        },
+        select: { reviewCuts: true },
+    });
+
+    console.log(`Analysis complete: ${words.length} words, ${cuts.length} cuts`);
+
+    if (video.reviewCuts && cuts.length > 0) {
+        await ctx.reporter.flush();
+
+        await prisma.video.updateMany({
+            where: { id: videoId, userId, storageKey },
+            data: { status: "REVIEW", processingProgress: 100 },
+        });
+
+        await ctx.reporter.report(
+            100,
+            "review",
+            `Ready for review: ${cuts.length} cut${cuts.length === 1 ? "" : "s"} found`,
+            {
+                status: "REVIEW",
+                skipDb: true,
+                result: { cutsDetected: cuts.length },
+            }
+        );
+
+        return { success: true, videoId, review: true, cutsDetected: cuts.length };
+    }
+
+    const rendered = await renderAndPublish(
+        ctx,
+        download,
+        cuts,
+        duration,
+        PROCESS_RANGES
+    );
+
+    return { success: true, videoId, ...rendered };
+}
+
+/** Render again with the cuts the user chose during review. */
+async function renderVideo(ctx: JobContext) {
+    const { videoId, storageKey, userId } = ctx.job.data;
+
+    const updated = await prisma.video.updateMany({
+        where: {
+            id: videoId,
+            userId,
+            storageKey,
+            // PROCESSING too, for BullMQ retries of this job.
+            status: { in: ["PENDING", "PROCESSING"] },
+        },
+        data: {
+            status: "PROCESSING",
+            processingProgress: RENDER_RANGES.downloadStart,
+        },
+    });
+
+    if (updated.count === 0) {
+        throw new Error("Video not found or not waiting to be rendered");
+    }
+
+    const video = await prisma.video.findUniqueOrThrow({
+        where: { id: videoId },
+        select: { cuts: true, duration: true },
+    });
+
+    const cuts = parseCuts(video.cuts);
+    const download = await downloadForJob(ctx, RENDER_RANGES);
+
+    const rendered = await renderAndPublish(
+        ctx,
+        download,
+        cuts,
+        video.duration,
+        RENDER_RANGES
+    );
+
+    return { success: true, videoId, ...rendered };
+}
+
+const handlers: Record<string, (ctx: JobContext) => Promise<unknown>> = {
+    [PROCESS_VIDEO_JOB]: processVideo,
+    [RENDER_VIDEO_JOB]: renderVideo,
+};
 
 const videoWorker = new Worker<VideoJobData>(
     VIDEO_QUEUE_NAME,
     async (job: Job<VideoJobData>) => {
         const { videoId, storageKey, userId } = job.data;
+        const handler = handlers[job.name];
         const reporter = new ProgressReporter(job, videoId, userId);
         const attempts = job.opts.attempts ?? 1;
         const attempt = job.attemptsMade + 1;
 
         console.log("======================================");
-        console.log("Processing video job:", job.id);
+        console.log(`Job ${job.id}: ${job.name}`);
         console.log("Video ID:", videoId);
         console.log(`Attempt ${attempt} of ${attempts}`);
         console.log("======================================");
 
-        let workspace: string | undefined;
+        if (!handler) {
+            throw new Error(`Unknown job type: ${job.name}`);
+        }
+
+        const workspaces: string[] = [];
 
         try {
-            const updated = await prisma.video.updateMany({
-                where: { id: videoId, userId, storageKey },
-                data: {
-                    status: "PROCESSING",
-                    processingProgress: RANGE.downloadStart,
-                },
+            return await handler({
+                job,
+                reporter,
+                attempt,
+                attempts,
+                useWorkspace: (path) => workspaces.push(path),
             });
-
-            if (updated.count === 0) {
-                throw new Error("Video record not found or ownership mismatch");
-            }
-
-            await reporter.report(
-                RANGE.downloadStart,
-                "downloading_video",
-                attempt > 1
-                    ? `Downloading original video (attempt ${attempt} of ${attempts})`
-                    : "Downloading original video",
-                { skipDb: true }
-            );
-
-            const download = await downloadOriginalVideo({
-                videoId,
-                storageKey,
-                userId,
-            });
-
-            workspace = download.workspace;
-
-            console.log("Original video downloaded:", download.filePath);
-            console.log("Original size:", download.fileSize, "bytes");
-
-            await reporter.report(
-                RANGE.downloadEnd,
-                "downloading_video",
-                "Original video downloaded"
-            );
-
-            const outputPath = join(workspace, "processed.mp4");
-
-            const { stuttersRemoved } = await runPythonProcessor(
-                download.filePath,
-                outputPath,
-                reporter
-            );
-
-            console.log("Uploading processed video...");
-
-            await reporter.report(
-                RANGE.uploadStart,
-                "uploading",
-                "Uploading processed video"
-            );
-
-            const upload = await uploadProcessedVideo({
-                filePath: outputPath,
-                videoId,
-                userId,
-                onProgress: (fraction) => {
-                    const percent = Math.floor(fraction * 100);
-
-                    void reporter.report(
-                        lerp(RANGE.uploadStart, RANGE.uploadEnd, percent),
-                        "uploading",
-                        `Uploading processed video (${percent}%)`
-                    );
-                },
-            });
-
-            console.log("Processed video uploaded:", upload.processedStorageKey);
-            console.log("Processed size:", upload.fileSize, "bytes");
-
-            // Upload progress reports are fire-and-forget; let them land before
-            // the final state so none of them can overwrite it.
-            await reporter.flush();
-
-            await prisma.video.updateMany({
-                where: { id: videoId, userId, storageKey },
-                data: {
-                    status: "COMPLETED",
-                    processedStorageKey: upload.processedStorageKey,
-                    processingProgress: 100,
-                },
-            });
-
-            // The WebSocket server attaches a playback URL to this event.
-            await reporter.report(100, "done", "Done!", {
-                status: "COMPLETED",
-                skipDb: true,
-                result: { stuttersRemoved },
-            });
-
-            console.log("Video processing completed successfully.");
-
-            return {
-                success: true,
-                videoId,
-                processedStorageKey: upload.processedStorageKey,
-                fileSize: upload.fileSize,
-                stuttersRemoved,
-            };
         } catch (error) {
             const isFinalAttempt = attempt >= attempts;
 
-            console.error("Video processing failed:", error);
+            console.error("Video job failed:", error);
 
             if (isFinalAttempt) {
                 try {
@@ -523,7 +679,7 @@ const videoWorker = new Worker<VideoJobData>(
 
             throw error;
         } finally {
-            if (workspace) {
+            for (const workspace of workspaces) {
                 try {
                     await cleanupWorkspace(workspace);
                     console.log("Temporary workspace cleaned up.");

@@ -5,6 +5,8 @@ import {
   getUserVideos,
   getVideoPlaybackUrl,
   getVideo,
+  getVideoAnalysis,
+  renderVideo,
 } from "../controllers/video.controller.js";
 
 const router = Router();
@@ -15,5 +17,7 @@ router.post("/", registerVideo);
 router.get("/", getUserVideos);
 router.get("/:id", getVideo);
 router.get("/:id/playback", getVideoPlaybackUrl);
+router.get("/:id/analysis", getVideoAnalysis);
+router.post("/:id/render", renderVideo);
 
 export default router;

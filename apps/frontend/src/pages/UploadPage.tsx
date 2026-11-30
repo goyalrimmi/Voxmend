@@ -5,6 +5,7 @@ import {
     AudioLines,
     CloudUpload,
     FileVideo2,
+    ListChecks,
     LoaderCircle,
     PlayCircle,
     Scissors,
@@ -16,6 +17,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert } from "@/components/ui/alert";
+import { Switch } from "@/components/ui/switch";
 import { ProgressBar } from "@/components/video/ProgressBar";
 import { formatSize } from "@/lib/video-progress";
 import { getErrorMessage } from "@/lib/errors";
@@ -29,11 +31,31 @@ const phaseLabel: Record<Exclude<Phase, "idle">, string> = {
     finalizing: "Starting processing...",
 };
 
-const nextSteps = [
+const REVIEW_PREFERENCE_KEY = "voxmend-review-cuts";
+
+function readReviewPreference(): boolean {
+    try {
+        return localStorage.getItem(REVIEW_PREFERENCE_KEY) !== "false";
+    } catch {
+        return true;
+    }
+}
+
+function saveReviewPreference(value: boolean) {
+    try {
+        localStorage.setItem(REVIEW_PREFERENCE_KEY, String(value));
+    } catch {
+        // Storage can be unavailable (private mode); the choice still applies.
+    }
+}
+
+const nextSteps = (reviewCuts: boolean) => [
     { icon: CloudUpload, title: "Upload", body: "Your file goes straight to secure storage." },
     { icon: AudioLines, title: "Transcribe", body: "Speech is transcribed word by word." },
-    { icon: Scissors, title: "Remove stutters", body: "Repeated words are cut out cleanly." },
-    { icon: PlayCircle, title: "Watch", body: "Play the cleaned-up video right away." },
+    reviewCuts
+        ? { icon: ListChecks, title: "Review cuts", body: "Choose which stutters to remove, and preview the result." }
+        : { icon: Scissors, title: "Remove stutters", body: "Every detected stutter is cut out automatically." },
+    { icon: PlayCircle, title: "Compare", body: "Watch the cleaned video next to the original." },
 ];
 
 export default function UploadPage() {
@@ -46,6 +68,7 @@ export default function UploadPage() {
     const [progress, setProgress] = useState(0);
     const [error, setError] = useState("");
     const [isDragging, setIsDragging] = useState(false);
+    const [reviewCuts, setReviewCuts] = useState(readReviewPreference);
 
     const busy = phase !== "idle";
 
@@ -106,7 +129,7 @@ export default function UploadPage() {
             await uploadVideoToStorage(presignedUrl, file, setProgress, controller.signal);
 
             setPhase("finalizing");
-            const result = await registerVideo(file, videoKey);
+            const result = await registerVideo(file, videoKey, reviewCuts);
 
             // Take the user straight to the live status page for this video.
             navigate(`/videos/${result.video.id}`);
@@ -241,6 +264,29 @@ export default function UploadPage() {
                         onChange={(event) => selectFile(event.target.files?.[0] ?? null)}
                     />
 
+                    <div className="mt-5 flex items-start justify-between gap-4 rounded-xl border p-4">
+                        <div className="min-w-0">
+                            <p id="review-cuts-label" className="text-sm font-medium">
+                                Review cuts before rendering
+                            </p>
+                            <p id="review-cuts-hint" className="mt-0.5 text-xs text-muted-foreground">
+                                {reviewCuts
+                                    ? "You'll see every detected stutter in the transcript and choose which ones to remove."
+                                    : "Every detected stutter is removed automatically. You can still edit the cuts afterwards."}
+                            </p>
+                        </div>
+                        <Switch
+                            checked={reviewCuts}
+                            onCheckedChange={(value) => {
+                                setReviewCuts(value);
+                                saveReviewPreference(value);
+                            }}
+                            disabled={busy}
+                            aria-labelledby="review-cuts-label"
+                            aria-describedby="review-cuts-hint"
+                        />
+                    </div>
+
                     {error && (
                         <Alert variant="error" className="mt-5">
                             {error}
@@ -281,7 +327,7 @@ export default function UploadPage() {
                     </CardHeader>
                     <CardContent>
                         <ol className="space-y-4">
-                            {nextSteps.map(({ icon: Icon, title, body }, index) => (
+                            {nextSteps(reviewCuts).map(({ icon: Icon, title, body }, index) => (
                                 <li key={title} className="flex gap-3">
                                     <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                                         <Icon className="size-4" />

@@ -31,6 +31,11 @@ interface VideoSnapshot {
     step: VideoStep | null;
     message?: string;
     playbackUrl?: string;
+    reviewCuts: boolean;
+    duration: number | null;
+    processedDuration: number | null;
+    cutsDetected: number | null;
+    stuttersRemoved: number | null;
 }
 
 interface SubscribeResponse {
@@ -49,6 +54,7 @@ const videoRoom = (userId: string, videoId: string) =>
 const defaultStepForStatus: Record<VideoProcessingStatus, VideoStep | null> = {
     PENDING: "queued",
     PROCESSING: null,
+    REVIEW: "review",
     COMPLETED: "done",
     FAILED: "failed",
 };
@@ -92,6 +98,11 @@ async function buildSnapshot(
             status: true,
             processingProgress: true,
             processedStorageKey: true,
+            reviewCuts: true,
+            duration: true,
+            processedDuration: true,
+            cutsDetected: true,
+            stuttersRemoved: true,
         },
     });
 

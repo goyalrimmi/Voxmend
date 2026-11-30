@@ -1,6 +1,13 @@
 """Transcribe a video, find stutters and filler words, and render a clean copy.
 
-Usage: processor.py <input_video> <output_video>
+Usage:
+    processor.py <input_video> <output_video>
+        Analyze and render in one go, applying every detected cut.
+    processor.py analyze <input_video> <analysis_json>
+        Transcribe and detect cuts only; write words and cuts as JSON so a
+        person can review them before rendering.
+    processor.py render <input_video> <output_video> <cuts_json>
+        Render with the given cuts: a JSON list of {"start", "end"} seconds.
 
 Progress is reported to the worker as one JSON object per line on stdout.
 
@@ -170,7 +177,8 @@ def transcribe(audio, duration):
         for word in segment.words or []:
             text = word.word.strip()
 
-            if not text:
+            # Skip punctuation-only "words" (Whisper sometimes emits a lone "-").
+            if not normalize_word(text):
                 continue
 
             words.append({
@@ -236,6 +244,8 @@ def detect_disfluencies(words):
         following = words[last + 1] if last + 1 < len(words) else None
         candidates.append({
             "kind": kind,
+            "first_word": first,
+            "last_word": last,
             "text": " ".join(w["text"] for w in words[first:last + 1]),
             "remove_start": words[first]["start"],
             "remove_end": words[last]["end"],
@@ -345,13 +355,13 @@ def snap_to_onset(onsets, energy, target, earliest, latest):
     return quietest_point(energy, target - 0.08, target + 0.01, target)
 
 
-def plan_cuts(candidates, audio):
-    """Turn candidates into (start, end, count) cuts aligned to the audio.
+def align_cuts(candidates, audio):
+    """Align each candidate to the audio; returns one cut dict per candidate.
 
     Each cut runs from the onset of the removed word(s) to the onset of the
     word that is kept, so the natural pause before the stutter survives and
-    nothing of the kept word is clipped. Adjacent cuts ("I I I") are merged;
-    `count` is how many stutters a cut removes.
+    nothing of the kept word is clipped. Candidates that can't be placed
+    safely are dropped.
     """
     duration = len(audio) / SAMPLE_RATE
     energy = frame_energy(audio)
@@ -371,19 +381,40 @@ def plan_cuts(candidates, audio):
         if end - start < 0.05:
             continue
 
-        cuts.append([start, end, 1])
+        cuts.append({
+            "kind": candidate["kind"],
+            "text": candidate["text"],
+            "start": round(float(start), 3),
+            "end": round(float(end), 3),
+            "first_word": candidate.get("first_word"),
+            "last_word": candidate.get("last_word"),
+        })
 
-    cuts.sort()
+    return cuts
+
+
+def merge_cuts(cuts):
+    """Merge overlapping or touching cuts into (start, end, count) tuples.
+
+    Adjacent cuts ("I I I") become one; `count` is how many stutters a
+    merged cut removes.
+    """
+    ordered = sorted([float(c["start"]), float(c["end"]), 1] for c in cuts)
     merged = []
 
-    for cut in cuts:
+    for cut in ordered:
         if merged and cut[0] <= merged[-1][1] + 0.05:
             merged[-1][1] = max(merged[-1][1], cut[1])
             merged[-1][2] += cut[2]
         else:
             merged.append(cut)
 
-    return [(round(float(s), 3), round(float(e), 3), n) for s, e, n in merged]
+    return [(round(s, 3), round(e, 3), n) for s, e, n in merged]
+
+
+def plan_cuts(candidates, audio):
+    """Aligned and merged cuts, as (start, end, count) tuples."""
+    return merge_cuts(align_cuts(candidates, audio))
 
 
 def has_video_stream(path):
@@ -476,6 +507,8 @@ def create_processed_video(input_path, output_path, cuts, duration):
         output=output_path,
         cuts=removed,
         seconds_removed=round(duration - output_duration, 2),
+        input_duration=round(duration, 3),
+        output_duration=round(output_duration, 3),
         progress=100,
     )
 
@@ -517,18 +550,9 @@ def run_ffmpeg_with_progress(command, output_duration):
     progress.update(1.0)
 
 
-def main():
-    if len(sys.argv) != 3:
-        raise ValueError(
-            "Usage: processor.py <input_video> <output_video>"
-        )
-
-    video_path = sys.argv[1]
-    output_path = sys.argv[2]
-
+def load_audio(video_path):
     report("extracting_audio")
     audio = extract_audio(video_path)
-
     duration = len(audio) / SAMPLE_RATE
 
     report(
@@ -536,28 +560,106 @@ def main():
         duration_seconds=round(duration, 2),
     )
 
+    return audio, duration
+
+
+def analyze(video_path, audio, duration):
+    """Transcribe and detect; returns (words, aligned cuts)."""
     words = transcribe(audio, duration)
     candidates = detect_disfluencies(words)
-    cuts = plan_cuts(candidates, audio)
+    cuts = align_cuts(candidates, audio)
 
     report(
         "repetition_detection_complete",
-        candidate_count=sum(n for _, _, n in cuts),
+        candidate_count=len(cuts),
         candidates=candidates,
     )
 
-    create_processed_video(
-        video_path,
-        output_path,
-        cuts,
-        duration,
+    return words, cuts
+
+
+def run_analyze(video_path, analysis_path):
+    audio, duration = load_audio(video_path)
+    words, cuts = analyze(video_path, audio, duration)
+
+    analysis = {
+        "duration": round(duration, 3),
+        "words": [
+            {"text": w["text"], "start": float(w["start"]), "end": float(w["end"])}
+            for w in words
+        ],
+        "cuts": [
+            {"id": f"c{index}", **cut}
+            for index, cut in enumerate(cuts)
+        ],
+    }
+
+    with open(analysis_path, "w", encoding="utf-8") as file:
+        json.dump(analysis, file)
+
+    report("analysis_complete", output=analysis_path, cuts=len(cuts))
+
+
+def run_render(video_path, output_path, cuts_path):
+    with open(cuts_path, encoding="utf-8") as file:
+        requested = json.load(file)
+
+    if not isinstance(requested, list):
+        raise ValueError("Cuts file must contain a JSON list")
+
+    duration = probe_duration(video_path)
+    cuts = []
+
+    for cut in requested:
+        start = float(cut["start"])
+        end = float(cut["end"])
+
+        if 0 <= start < end <= duration + 0.05:
+            cuts.append({"start": start, "end": min(end, duration)})
+
+    create_processed_video(video_path, output_path, merge_cuts(cuts), duration)
+
+    report("processing_complete", output=output_path, repetitions_detected=len(cuts))
+
+
+def run_full(video_path, output_path):
+    audio, duration = load_audio(video_path)
+    _, cuts = analyze(video_path, audio, duration)
+    merged = merge_cuts(cuts)
+
+    create_processed_video(video_path, output_path, merged, duration)
+
+    report("processing_complete", output=output_path, repetitions_detected=len(cuts))
+
+
+def probe_duration(path):
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", path],
+        capture_output=True, text=True,
     )
 
-    report(
-        "processing_complete",
-        output=output_path,
-        repetitions_detected=sum(n for _, _, n in cuts),
-    )
+    try:
+        return float(result.stdout.strip())
+    except ValueError as error:
+        raise RuntimeError(f"Could not read duration of {path}") from error
+
+
+def main():
+    args = sys.argv[1:]
+
+    if len(args) == 3 and args[0] == "analyze":
+        run_analyze(args[1], args[2])
+    elif len(args) == 4 and args[0] == "render":
+        run_render(args[1], args[2], args[3])
+    elif len(args) == 2:
+        run_full(args[0], args[1])
+    else:
+        raise ValueError(
+            "Usage: processor.py <input> <output> | "
+            "analyze <input> <analysis.json> | "
+            "render <input> <output> <cuts.json>"
+        )
 
 
 if __name__ == "__main__":

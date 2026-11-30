@@ -8,7 +8,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 
 import prisma from "../../src/config/prisma.js";
@@ -105,17 +105,26 @@ export async function uploadProcessedVideo(
     const processedStorageKey =
         `processed/${input.userId}/${input.videoId}.mp4`;
 
-    const body = createReadStream(input.filePath);
+    const file = createReadStream(input.filePath);
+    let body: Readable = file;
 
     if (input.onProgress) {
         let bytesRead = 0;
         const onProgress = input.onProgress;
 
-        // Bytes read by the SDK closely track bytes sent for a streamed PUT.
-        body.on("data", (chunk) => {
-            bytesRead += chunk.length;
-            onProgress(bytesRead / fileStats.size);
+        // Count bytes as the SDK pulls them through. Don't attach a "data"
+        // listener to the file stream itself: that starts it flowing before
+        // the SDK reads, so early chunks are lost and the PUT never finishes.
+        const counter = new Transform({
+            transform(chunk: Buffer, _encoding, callback) {
+                bytesRead += chunk.length;
+                onProgress(bytesRead / fileStats.size);
+                callback(null, chunk);
+            },
         });
+
+        file.on("error", (error) => counter.destroy(error));
+        body = file.pipe(counter);
     }
 
     await s3Client.send(

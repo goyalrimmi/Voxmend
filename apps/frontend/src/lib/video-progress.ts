@@ -6,6 +6,7 @@ export type VideoStep =
     | "downloading_video"
     | "extracting_audio"
     | "transcribing"
+    | "review"
     | "removing_stutters"
     | "uploading"
     | "done"
@@ -20,6 +21,9 @@ export type VideoProgressEvent = {
     message?: string;
     result?: {
         stuttersRemoved?: number;
+        cutsDetected?: number;
+        duration?: number;
+        processedDuration?: number;
         playbackUrl?: string;
     };
     timestamp: string;
@@ -35,6 +39,11 @@ export type VideoSnapshot = {
     step: VideoStep | null;
     message?: string;
     playbackUrl?: string;
+    reviewCuts: boolean;
+    duration: number | null;
+    processedDuration: number | null;
+    cutsDetected: number | null;
+    stuttersRemoved: number | null;
 };
 
 export type SubscribeResponse = {
@@ -49,6 +58,38 @@ export const PIPELINE_STEPS = [
     "downloading_video",
     "extracting_audio",
     "transcribing",
+    "review",
+    "removing_stutters",
+    "uploading",
+    "done",
+] as const satisfies readonly VideoStep[];
+
+type RenderStep = (typeof RENDER_STEPS)[number];
+
+/** Timeline position for a render job, inferring from progress if needed. */
+export function renderStepFor(
+    video: Pick<Video, "status" | "step" | "processingProgress">
+): RenderStep {
+    if (video.status === "COMPLETED") return "done";
+
+    const step = video.step;
+
+    if (step && (RENDER_STEPS as readonly VideoStep[]).includes(step)) {
+        return step as RenderStep;
+    }
+
+    const progress = video.processingProgress;
+
+    if (video.status === "PENDING" || progress < 5) return "queued";
+    if (progress < 20) return "downloading_video";
+    if (progress < 94) return "removing_stutters";
+    return "uploading";
+}
+
+/** Timeline for re-rendering an already analyzed video. */
+export const RENDER_STEPS = [
+    "queued",
+    "downloading_video",
     "removing_stutters",
     "uploading",
     "done",
@@ -59,6 +100,7 @@ export const STEP_LABELS: Record<VideoStep, string> = {
     downloading_video: "Downloading video",
     extracting_audio: "Extracting audio",
     transcribing: "Transcribing speech",
+    review: "Review cuts",
     removing_stutters: "Removing stutters",
     uploading: "Uploading result",
     done: "Done!",
@@ -77,6 +119,7 @@ export function pipelineStepFor(
     video: Pick<Video, "status" | "step" | "processingProgress">
 ): PipelineStep {
     if (video.status === "COMPLETED") return "done";
+    if (video.status === "REVIEW") return "review";
 
     const step = video.step;
 
@@ -100,6 +143,8 @@ export function stepLabel(video: Pick<Video, "status" | "step">): string {
     switch (video.status) {
         case "PENDING":
             return STEP_LABELS.queued;
+        case "REVIEW":
+            return "Ready for review";
         case "COMPLETED":
             return STEP_LABELS.done;
         case "FAILED":
@@ -109,8 +154,9 @@ export function stepLabel(video: Pick<Video, "status" | "step">): string {
     }
 }
 
-const isTerminal = (status: VideoStatus) =>
-    status === "COMPLETED" || status === "FAILED";
+/** States a video rests in until something (the user or a new job) moves it on. */
+const isSettled = (status: VideoStatus) =>
+    status === "COMPLETED" || status === "FAILED" || status === "REVIEW";
 
 type ProgressUpdate = {
     status: VideoStatus;
@@ -118,34 +164,46 @@ type ProgressUpdate = {
     step?: VideoStep | null;
     message?: string;
     playbackUrl?: string;
-    stuttersRemoved?: number;
+    stuttersRemoved?: number | null;
+    cutsDetected?: number | null;
+    duration?: number | null;
+    processedDuration?: number | null;
 };
 
 /**
  * Apply a progress update to a video.
  *
  * Live events arrive in order, so they always win (a retry can legitimately
- * lower progress). A subscription snapshot can be older than an event that
- * already arrived, so it never lowers progress or undoes a finished state.
+ * lower progress, and a re-render moves a finished video back to PENDING).
+ * A subscription snapshot can be older than an event that already arrived,
+ * so it never lowers progress or undoes a settled state.
  */
 export function applyProgress(
     video: Video,
     update: ProgressUpdate,
     source: "live" | "snapshot"
 ): Video {
-    const playbackUrl = update.playbackUrl ?? video.playbackUrl;
-    const stuttersRemoved = update.stuttersRemoved ?? video.stuttersRemoved;
+    const extras = {
+        // A new render invalidates the old playback URL.
+        playbackUrl:
+            update.status === "COMPLETED" || update.status === video.status
+                ? (update.playbackUrl ?? video.playbackUrl)
+                : undefined,
+        stuttersRemoved: update.stuttersRemoved ?? video.stuttersRemoved,
+        cutsDetected: update.cutsDetected ?? video.cutsDetected,
+        duration: update.duration ?? video.duration,
+        processedDuration: update.processedDuration ?? video.processedDuration,
+    };
 
-    if (isTerminal(video.status) && !isTerminal(update.status)) {
-        return { ...video, playbackUrl, stuttersRemoved };
-    }
+    if (source === "snapshot") {
+        const stale =
+            (isSettled(video.status) && !isSettled(update.status)) ||
+            (update.status === video.status &&
+                update.progress < video.processingProgress);
 
-    if (
-        source === "snapshot" &&
-        update.status === video.status &&
-        update.progress < video.processingProgress
-    ) {
-        return { ...video, playbackUrl, stuttersRemoved };
+        if (stale) {
+            return { ...video, ...extras, playbackUrl: video.playbackUrl ?? update.playbackUrl };
+        }
     }
 
     return {
@@ -166,8 +224,7 @@ export function applyProgress(
                 : update.status !== video.status
                   ? undefined
                   : video.message,
-        playbackUrl,
-        stuttersRemoved,
+        ...extras,
     };
 }
 
@@ -179,6 +236,9 @@ export function eventToUpdate(event: VideoProgressEvent): ProgressUpdate {
         message: event.message,
         playbackUrl: event.result?.playbackUrl,
         stuttersRemoved: event.result?.stuttersRemoved,
+        cutsDetected: event.result?.cutsDetected,
+        duration: event.result?.duration,
+        processedDuration: event.result?.processedDuration,
     };
 }
 
@@ -189,6 +249,10 @@ export function snapshotToUpdate(snapshot: VideoSnapshot): ProgressUpdate {
         step: snapshot.step,
         message: snapshot.message,
         playbackUrl: snapshot.playbackUrl,
+        stuttersRemoved: snapshot.stuttersRemoved,
+        cutsDetected: snapshot.cutsDetected,
+        duration: snapshot.duration,
+        processedDuration: snapshot.processedDuration,
     };
 }
 
@@ -204,6 +268,7 @@ export const STATUS_STYLES: Record<VideoStatus, string> = {
     PENDING:
         "bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300",
     PROCESSING: "bg-primary/10 text-primary ring-primary/25",
+    REVIEW: "bg-sky-500/10 text-sky-700 ring-sky-500/25 dark:text-sky-300",
     COMPLETED:
         "bg-emerald-500/10 text-emerald-700 ring-emerald-500/25 dark:text-emerald-300",
     FAILED: "bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300",
@@ -212,6 +277,7 @@ export const STATUS_STYLES: Record<VideoStatus, string> = {
 export const STATUS_LABELS: Record<VideoStatus, string> = {
     PENDING: "Queued",
     PROCESSING: "Processing",
+    REVIEW: "Needs review",
     COMPLETED: "Completed",
     FAILED: "Failed",
 };

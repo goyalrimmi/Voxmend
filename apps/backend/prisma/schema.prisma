@@ -10,6 +10,7 @@ datasource db {
 enum VideoStatus {
   PENDING
   PROCESSING
+  REVIEW
   COMPLETED
   FAILED
 }
@@ -34,6 +35,18 @@ model Video {
   size                Int
   status              VideoStatus @default(PENDING)
   processingProgress Int @default(0)
+  /// Pause after analysis so the user can choose which cuts to apply.
+  reviewCuts          Boolean     @default(true)
+  /// Seconds, original video.
+  duration            Float?
+  /// Seconds, rendered video.
+  processedDuration   Float?
+  /// Whisper words: [{ text, start, end }].
+  transcript          Json?
+  /// Detected cuts: [{ id, kind, text, start, end, firstWord, lastWord, enabled }].
+  cuts                Json?
+  cutsDetected        Int?
+  stuttersRemoved     Int?
   userId              String
   createdAt           DateTime    @default(now())
 

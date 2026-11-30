@@ -54,13 +54,15 @@ export const uploadVideoToStorage = async (
 
 export const registerVideo = async (
     file: File,
-    storageKey: string
+    storageKey: string,
+    reviewCuts = true
 ): Promise<RegisterVideoResponse> => {
     const response = await api.post<RegisterVideoResponse>("/videos", {
         fileName: file.name,
         storageKey,
         contentType: file.type,
         size: file.size,
+        reviewCuts,
     });
 
     return response.data;

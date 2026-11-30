@@ -2,9 +2,15 @@ import { Request, Response } from "express";
 import { HeadObjectCommand } from "@aws-sdk/client-s3";
 import prisma from "../config/prisma.js";
 import { s3Client } from "../config/s3.js";
-import { videoQueue } from "../queues/video.queue.js";
+import {
+  PROCESS_VIDEO_JOB,
+  RENDER_VIDEO_JOB,
+  videoQueue,
+  type VideoJobData,
+} from "../queues/video.queue.js";
 import { createPlaybackUrl } from "../services/playback.service.js";
 import { publishVideoProgress } from "../services/progress-publisher.js";
+import { parseCuts, parseTranscript } from "../types/cuts.js";
 
 const videoSelect = {
   id: true,
@@ -14,15 +20,36 @@ const videoSelect = {
   status: true,
   processingProgress: true,
   processedStorageKey: true,
+  reviewCuts: true,
+  duration: true,
+  processedDuration: true,
+  cutsDetected: true,
+  stuttersRemoved: true,
   createdAt: true,
 } as const;
+
+/** Statuses from which a video can be (re-)rendered with a new set of cuts. */
+const RENDERABLE_STATUSES = ["REVIEW", "COMPLETED", "FAILED"] as const;
+
+const MAX_CUT_IDS = 5000;
+
+function getVideoId(req: Request): string {
+  const id = req.params.id;
+  return Array.isArray(id) ? id[0] : id;
+}
 
 const bucketName = process.env.S3_BUCKET_NAME;
 
 export async function registerVideo(req: Request, res: Response) {
   try {
-    const { fileName, storageKey, contentType, size } = req.body;
+    const { fileName, storageKey, contentType, size, reviewCuts } = req.body;
     const userId = req.user?.id;
+
+    if (reviewCuts !== undefined && typeof reviewCuts !== "boolean") {
+      return res.status(400).json({
+        message: "reviewCuts must be a boolean",
+      });
+    }
 
     if (
       typeof fileName !== "string" ||
@@ -75,14 +102,15 @@ export async function registerVideo(req: Request, res: Response) {
         contentType,
         size,
         userId,
+        reviewCuts: reviewCuts ?? true,
       },
     });
 
-    const job = await videoQueue.add("process-video", {
+    const job = await videoQueue.add(PROCESS_VIDEO_JOB, {
       videoId: video.id,
       storageKey: video.storageKey,
       userId: video.userId,
-    });
+    } satisfies VideoJobData);
 
     // Let any open dashboard learn about the new video immediately.
     try {
@@ -194,6 +222,7 @@ export async function getVideoPlaybackUrl(req: Request, res: Response) {
       },
       select: {
         processedStorageKey: true,
+        storageKey: true,
       },
     });
 
@@ -203,14 +232,171 @@ export async function getVideoPlaybackUrl(req: Request, res: Response) {
       });
     }
 
-    const playbackUrl = await createPlaybackUrl(video.processedStorageKey);
+    const [playbackUrl, originalUrl] = await Promise.all([
+      createPlaybackUrl(video.processedStorageKey),
+      createPlaybackUrl(video.storageKey),
+    ]);
 
-    return res.status(200).json({ playbackUrl });
+    return res.status(200).json({ playbackUrl, originalUrl });
   } catch (error) {
     console.error("Failed to generate playback URL:", error);
 
     return res.status(500).json({
       message: "Failed to generate playback URL",
     });
+  }
+}
+
+/**
+ * Transcript and detected cuts, plus a playback URL for the original video,
+ * so the user can review the cuts (and compare before/after).
+ */
+export async function getVideoAnalysis(req: Request, res: Response) {
+  try {
+    const userId = req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    const video = await prisma.video.findFirst({
+      where: { id: getVideoId(req), userId },
+      select: {
+        storageKey: true,
+        duration: true,
+        processedDuration: true,
+        stuttersRemoved: true,
+        transcript: true,
+        cuts: true,
+      },
+    });
+
+    if (!video) {
+      return res.status(404).json({ message: "Video not found" });
+    }
+
+    if (video.transcript === null || video.cuts === null) {
+      return res.status(404).json({
+        message: "This video has not been analyzed yet",
+      });
+    }
+
+    return res.status(200).json({
+      duration: video.duration,
+      processedDuration: video.processedDuration,
+      stuttersRemoved: video.stuttersRemoved,
+      words: parseTranscript(video.transcript),
+      cuts: parseCuts(video.cuts),
+      originalUrl: await createPlaybackUrl(video.storageKey),
+    });
+  } catch (error) {
+    console.error("Failed to fetch video analysis:", error);
+
+    return res.status(500).json({ message: "Failed to fetch video analysis" });
+  }
+}
+
+/**
+ * Render the video with the chosen cuts. `cutIds` lists the cuts to apply;
+ * every other detected cut is kept in the video. Works for videos awaiting
+ * review, and for completed or failed videos to re-render with new choices.
+ */
+export async function renderVideo(req: Request, res: Response) {
+  try {
+    const userId = req.user?.id;
+    const videoId = getVideoId(req);
+    const { cutIds } = req.body ?? {};
+
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+
+    if (
+      !Array.isArray(cutIds) ||
+      cutIds.length > MAX_CUT_IDS ||
+      !cutIds.every((id) => typeof id === "string")
+    ) {
+      return res.status(400).json({
+        message: "cutIds must be a list of cut IDs",
+      });
+    }
+
+    const video = await prisma.video.findFirst({
+      where: { id: videoId, userId },
+      select: { status: true, cuts: true, storageKey: true },
+    });
+
+    if (!video) {
+      return res.status(404).json({ message: "Video not found" });
+    }
+
+    if (video.cuts === null) {
+      return res.status(409).json({
+        message: "This video has not been analyzed yet",
+      });
+    }
+
+    const cuts = parseCuts(video.cuts);
+    const knownIds = new Set(cuts.map((cut) => cut.id));
+    const selected = new Set(cutIds as string[]);
+
+    if ([...selected].some((id) => !knownIds.has(id))) {
+      return res.status(400).json({ message: "Unknown cut ID" });
+    }
+
+    const updatedCuts = cuts.map((cut) => ({
+      ...cut,
+      enabled: selected.has(cut.id),
+    }));
+
+    // Only move to PENDING from a settled state, so a double click or a
+    // render that is already running can't queue a second job.
+    const updated = await prisma.video.updateMany({
+      where: {
+        id: videoId,
+        userId,
+        status: { in: [...RENDERABLE_STATUSES] },
+      },
+      data: {
+        cuts: updatedCuts,
+        status: "PENDING",
+        processingProgress: 0,
+      },
+    });
+
+    if (updated.count === 0) {
+      return res.status(409).json({
+        message: "This video is already being processed",
+      });
+    }
+
+    const job = await videoQueue.add(RENDER_VIDEO_JOB, {
+      videoId,
+      storageKey: video.storageKey,
+      userId,
+    } satisfies VideoJobData);
+
+    try {
+      await publishVideoProgress({
+        videoId,
+        userId,
+        progress: 0,
+        status: "PENDING",
+        step: "queued",
+        message: "Waiting in queue to render",
+      });
+    } catch (error) {
+      console.error("Failed to publish queued event:", error);
+    }
+
+    return res.status(202).json({
+      success: true,
+      jobId: job.id,
+      cutsApplied: selected.size,
+    });
+  } catch (error) {
+    console.error("Failed to start render:", error);
+
+    return res.status(500).json({ message: "Failed to start render" });
   }
 }

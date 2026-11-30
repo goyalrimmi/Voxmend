@@ -1,6 +1,8 @@
 export const VIDEO_STATUSES = [
     "PENDING",
     "PROCESSING",
+    /** Analysis finished; waiting for the user to choose which cuts to apply. */
+    "REVIEW",
     "COMPLETED",
     "FAILED",
 ] as const;
@@ -16,6 +18,7 @@ export const VIDEO_STEPS = [
     "downloading_video",
     "extracting_audio",
     "transcribing",
+    "review",
     "removing_stutters",
     "uploading",
     "done",
@@ -27,6 +30,11 @@ export type VideoStep = (typeof VIDEO_STEPS)[number];
 
 export interface VideoProgressResult {
     stuttersRemoved?: number;
+    /** Number of cuts found by analysis (sent with the REVIEW event). */
+    cutsDetected?: number;
+    /** Seconds; sent with the COMPLETED event. */
+    duration?: number;
+    processedDuration?: number;
     /** Attached by the WebSocket server for COMPLETED events, never by the worker. */
     playbackUrl?: string;
 }
